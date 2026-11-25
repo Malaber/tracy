@@ -615,7 +615,7 @@ final class TracyUITests: XCTestCase {
         app.buttons["editToday"].tap()
         XCTAssertTrue(app.staticTexts["Session 1"].waitForExistence(timeout: 10))
         XCTAssertTrue(app.buttons["saveEntry"].exists)
-        let remove = app.buttons["Remove session"]
+        let remove = app.buttons["removeSession1"]
         for _ in 0..<6 {
             if remove.exists && remove.isHittable { break }
             app.swipeUp()
@@ -626,6 +626,26 @@ final class TracyUITests: XCTestCase {
         app.buttons["saveEntry"].tap()
         XCTAssertTrue(self.reveal(app.buttons["quickAction"], in: app))
         XCTAssertEqual(app.buttons["quickAction"].label, "Check in now")
+    }
+
+    @MainActor
+    func testAddProjectSessionFromEntryEditor() {
+        let app = XCUIApplication()
+        app.launchArguments = testArguments + ["--ui-projects", "--ui-closed-sessions"]
+        app.launchEnvironment["TRACY_UI_JOURNAL"] = UUID().uuidString
+        app.launch()
+        XCTAssertTrue(self.reveal(app.buttons["editToday"], in: app))
+        app.buttons["editToday"].tap()
+        XCTAssertTrue(app.staticTexts["Session 1"].waitForExistence(timeout: 10))
+
+        let addSession = app.buttons["addSession"]
+        XCTAssertTrue(self.reveal(addSession, in: app))
+        XCTAssertTrue(addSession.isEnabled)
+        addSession.tap()
+        XCTAssertTrue(app.staticTexts["Session 2"].waitForExistence(timeout: 5))
+        let secondProject = app.buttons["sessionProject2"]
+        XCTAssertTrue(self.reveal(secondProject, in: app))
+        XCTAssertTrue(secondProject.label.contains("Project Y"))
     }
 
     @MainActor

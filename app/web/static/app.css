@@ -504,6 +504,7 @@ td strong { font-weight: 760; }
 #sessionSection > p { color:var(--muted); font-size:13px; line-height:1.5; }
 #sessionActionError:empty { display:none; }
 #sessionActionDialog { max-height:calc(100dvh - 32px); overflow:auto; color:var(--ink); }
+#addSession { margin-top: 14px; }
 
 .public-links { max-width: 1200px; margin: 2rem auto 0; padding: 1.25rem 1.5rem; display: flex; flex-wrap: wrap; align-items: center; gap: 1.25rem; border-top: 1px solid var(--border, #dce1ea); font-size: .875rem; color: #667085; }
 .public-links a { color: inherit; text-decoration: none; padding: .5rem 0; }

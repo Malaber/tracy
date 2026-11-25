@@ -699,6 +699,58 @@ function collectSessions() {
   }));
 }
 
+function updateSessionAction() {
+  const rows = [...byId("sessionList").children];
+  const lastIsOpen = rows.length && !rows.at(-1).querySelector(".session-end").value;
+  const button = byId("addSession");
+  button.disabled = rows.length >= 50 || Boolean(lastIsOpen);
+  button.title = lastIsOpen ? "Check out the current session before adding another." : "";
+}
+
+function appendSessionRow(session, index) {
+  const row = document.createElement("div");
+  row.className = "session-row";
+  row.innerHTML = `<strong>Session ${index + 1}</strong><label>Project<select></select></label><label>Check-in<input class="session-start" type="time" required></label><label class="session-checkbox"><input class="session-start-next" type="checkbox"> Starts next day</label><label>Check-out<input class="session-end" type="time"></label><label class="session-checkbox"><input class="session-end-next" type="checkbox"> Ends next day</label><label>Break minutes<input class="session-break" type="number" min="0" max="1440" placeholder="Automatic after 6 hours"></label><button type="button" class="text-button">Remove session</button><p class="session-result"></p>`;
+  renderProjectOptions(row.querySelector("select"), session.project_id);
+  const clock = value => value == null ? "" : `${String(Math.floor(value % 1440 / 60)).padStart(2,"0")}:${String(value % 60).padStart(2,"0")}`;
+  row.querySelector(".session-start").value = clock(session.start);
+  row.querySelector(".session-end").value = clock(session.end);
+  row.querySelector(".session-start-next").checked = session.start >= 1440;
+  row.querySelector(".session-end-next").checked = session.end != null && session.end >= 1440;
+  row.querySelector(".session-break").value = session.break_minutes ?? "";
+  const updateBoundaries = () => {
+    const rows = [...byId("sessionList").children];
+    byId("checkIn").value = rows[0]?.querySelector(".session-start").value || "";
+    byId("checkOut").value = rows.at(-1)?.querySelector(".session-end").value || "";
+    byId("nextDayCheckout").checked = rows.at(-1)?.querySelector(".session-end-next").checked || false;
+    updateSessionAction();
+    updateLiveSummary();
+  };
+  row.querySelector("button").onclick = () => { row.remove(); updateBoundaries(); };
+  row.addEventListener("input", updateBoundaries);
+  row.addEventListener("change", updateBoundaries);
+  byId("sessionList").append(row);
+}
+
+function addSession() {
+  const rows = [...byId("sessionList").children];
+  if (rows.length >= 50 || rows.at(-1) && !rows.at(-1).querySelector(".session-end").value) return;
+
+  const previous = rows.at(-1);
+  const previousProject = previous ? Number(previous.querySelector("select").value) || null : null;
+  const previousEnd = previous
+    ? parseClock(previous.querySelector(".session-end").value) + (previous.querySelector(".session-end-next").checked ? 1440 : 0)
+    : null;
+  const start = previousEnd ?? parseClock(state.entry?.check_in) ?? 480;
+  const nextProject = state.projects.projects.find(project => !project.archived && project.id !== previousProject)?.id
+    ?? state.projects.default_project_id ?? previousProject;
+  appendSessionRow({ project_id: nextProject, start, end: null, break_minutes: null }, rows.length);
+  byId("checkIn").value = byId("sessionList").firstElementChild?.querySelector(".session-start").value || "";
+  byId("checkOut").value = "";
+  updateSessionAction();
+  updateLiveSummary();
+}
+
 function renderSessions(sessions) {
   const active = sessions != null;
   byId("sessionSection").hidden = !active;
@@ -706,28 +758,8 @@ function renderSessions(sessions) {
   byId("projectsHeading").closest("section").hidden = active;
   for (const id of ["checkIn", "checkOut", "nextDayCheckout"]) byId(id).disabled = false;
   byId("sessionList").replaceChildren();
-  for (const [index, session] of (sessions ?? []).entries()) {
-    const row = document.createElement("div");
-    row.className = "session-row";
-    row.innerHTML = `<strong>Session ${index + 1}</strong><label>Project<select></select></label><label>Check-in<input class="session-start" type="time" required></label><label class="session-checkbox"><input class="session-start-next" type="checkbox"> Starts next day</label><label>Check-out<input class="session-end" type="time"></label><label class="session-checkbox"><input class="session-end-next" type="checkbox"> Ends next day</label><label>Break minutes<input class="session-break" type="number" min="0" max="1440" placeholder="Automatic after 6 hours"></label><button type="button" class="text-button">Remove session</button><p class="session-result"></p>`;
-    renderProjectOptions(row.querySelector("select"), session.project_id);
-    const clock = value => value == null ? "" : `${String(Math.floor(value % 1440 / 60)).padStart(2,"0")}:${String(value % 60).padStart(2,"0")}`;
-    row.querySelector(".session-start").value = clock(session.start);
-    row.querySelector(".session-end").value = clock(session.end);
-    row.querySelector(".session-start-next").checked = session.start >= 1440;
-    row.querySelector(".session-end-next").checked = session.end >= 1440;
-    row.querySelector(".session-break").value = session.break_minutes ?? "";
-    const updateBoundaries = () => {
-      const rows = [...byId("sessionList").children];
-      byId("checkIn").value = rows[0]?.querySelector(".session-start").value || "";
-      byId("checkOut").value = rows.at(-1)?.querySelector(".session-end").value || "";
-      byId("nextDayCheckout").checked = rows.at(-1)?.querySelector(".session-end-next").checked || false;
-      updateLiveSummary();
-    };
-    row.querySelector("button").onclick = () => { row.remove(); updateBoundaries(); };
-    row.addEventListener("input", updateBoundaries);
-    byId("sessionList").append(row);
-  }
+  for (const [index, session] of (sessions ?? []).entries()) appendSessionRow(session, index);
+  updateSessionAction();
 }
 
 async function deleteDay() {
@@ -1027,6 +1059,7 @@ async function initialize() {
   byId("datePickerButton").addEventListener("click", () => byId("workDate").showPicker?.());
   byId("workDate").addEventListener("change", (event) => changeDate(event.target.value));
   byId("addBreak").addEventListener("click", () => addBreakRow());
+  byId("addSession").addEventListener("click", addSession);
   ["checkIn", "checkOut", "nextDayCheckout"].forEach((id) => byId(id).addEventListener("input", () => {
     const rows = [...byId("sessionList").children];
     if (rows.length) {

@@ -75,6 +75,15 @@ struct SessionEditorSection: View {
         sessionIDs.remove(at: index)
     }
 
+    private func addSession() {
+        let previousProject = sessions.last?.projectId
+        let projectId = store.projects.first { !$0.archived && $0.id != previousProject }?.id
+            ?? store.snapshot.projectCatalog?.defaultProjectId ?? previousProject
+        let start = sessions.last?.end ?? sessions.last?.start ?? 480
+        sessions.append(WorkSession(projectId: projectId, start: start))
+        sessionIDs.append(UUID())
+    }
+
     var body: some View {
         Section {
             ForEach(sessionIDs, id: \.self) { id in
@@ -87,7 +96,7 @@ struct SessionEditorSection: View {
                         ForEach(store.projects.filter { !$0.archived || $0.id == item.wrappedValue.projectId }) { project in
                             Text(project.name).tag(Optional(project.id))
                         }
-                    }
+                    }.accessibilityIdentifier("sessionProject\(index + 1)")
                     ClockPicker(title: "Check-in", value: Binding(
                         get: { WorkSession.clock(item.wrappedValue.start) },
                         set: { item.wrappedValue.start = (Clock.minutes($0) ?? 0) + (item.wrappedValue.start >= 1440 ? 1440 : 0) }))
@@ -96,7 +105,12 @@ struct SessionEditorSection: View {
                         set: { item.wrappedValue.start = item.wrappedValue.start % 1440 + ($0 ? 1440 : 0) }))
                     Toggle("Checked out", isOn: Binding(
                         get: { item.wrappedValue.end != nil },
-                        set: { item.wrappedValue.end = $0 ? min(2880, item.wrappedValue.start + 60) : nil }))
+                        set: { checkedOut in
+                            var session = item.wrappedValue
+                            session.end = checkedOut ? min(2880, session.start + 60) : nil
+                            item.wrappedValue = session
+                        }))
+                        .accessibilityIdentifier("sessionCheckedOut\(index + 1)")
                     if let end = item.wrappedValue.end {
                         ClockPicker(title: "Check-out", value: Binding(
                             get: { WorkSession.clock(item.wrappedValue.end ?? end) },
@@ -115,8 +129,12 @@ struct SessionEditorSection: View {
                     }
                     Button("Remove session", role: .destructive) { remove(id) }
                         .buttonStyle(.borderless)
+                        .accessibilityIdentifier("removeSession\(index + 1)")
                 }.padding(.vertical, 6)
             }
+            Button("Add session", systemImage: "plus") { addSession() }
+                .disabled(sessions.count >= 50 || (!sessions.isEmpty && sessions.last?.end == nil))
+                .accessibilityIdentifier("addSession")
         } header: { Text("Project sessions") }
         footer: { Text("Gaps are unbilled. Each session longer than six hours gets a 30-minute automatic break. Turn it off to enter your own break, including zero.") }
     }

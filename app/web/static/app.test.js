@@ -395,6 +395,21 @@ test("session UI saves chosen project and time, renders editable sessions, and k
     assert.equal(entry.sessions[0].start,465);
     assert.equal(entry.sessions.at(-1).end,1215);
     assert.equal(entry.sessions[1].start,645);
+    el("addSession").click();
+    assert.equal(el("sessionList").children.length,4);
+    const added = el("sessionList").lastElementChild;
+    assert.equal(added.querySelector("select").value,"2");
+    assert.equal(added.querySelector(".session-start").value,"20:15");
+    assert.equal(added.querySelector(".session-end").value,"");
+    assert.equal(el("addSession").disabled,true);
+    added.querySelector(".session-end").value="20:45";
+    added.querySelector(".session-end").dispatchEvent(new dom.window.Event("input",{bubbles:true}));
+    assert.equal(el("addSession").disabled,false);
+    el("saveEntry").click();
+    for(let i=0;i<30 && (writes<9 || el("saveEntry").disabled);i++) await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(writes,9);
+    assert.equal(el("saveEntry").disabled,false);
+    assert.deepEqual(entry.sessions.at(-1),{project_id:2,start:1215,end:1245,break_minutes:null});
   } finally {
     for(const [key,value] of Object.entries(originals)) { if(value===undefined) delete globalThis[key]; else globalThis[key]=value; }
     dom.window.close();

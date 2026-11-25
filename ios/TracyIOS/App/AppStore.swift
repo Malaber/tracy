@@ -416,6 +416,14 @@ final class AppStore: ObservableObject {
                 entry.status = "empty"
                 entry.sessions = []
             }
+            if ProcessInfo.processInfo.arguments.contains("--ui-closed-sessions") {
+                entry.checkIn = "08:30"
+                entry.checkOut = "10:00"
+                entry.sessions = [WorkSession(projectId: entry.defaultProjectId, start: 510, end: 600)]
+                entry.exactMinutes = 90
+                entry.billableMinutes = 90
+                entry.status = "complete"
+            }
             if ProcessInfo.processInfo.arguments.contains("--ui-completed-day") {
                 entry.checkIn = "07:53"
                 entry.checkOut = "17:21"
