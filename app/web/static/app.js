@@ -238,7 +238,7 @@ function dateFromISO(value) {
   return new Date(`${value}T12:00:00`);
 }
 
-function shiftDate(value, days) {
+export function shiftDate(value, days) {
   const date = dateFromISO(value);
   date.setDate(date.getDate() + days);
   return localISODate(date);
@@ -1020,8 +1020,10 @@ async function initialize() {
     loadStatistics();
   }));
   byId("previousDay").addEventListener("click", () => changeDate(shiftDate(state.currentDate, -1)));
+  byId("previousWeek").addEventListener("click", () => changeDate(shiftDate(state.currentDate, -7)));
   byId("goToToday").addEventListener("click", () => changeDate(serverNow().date));
   byId("nextDay").addEventListener("click", () => changeDate(shiftDate(state.currentDate, 1)));
+  byId("nextWeek").addEventListener("click", () => changeDate(shiftDate(state.currentDate, 7)));
   byId("datePickerButton").addEventListener("click", () => byId("workDate").showPicker?.());
   byId("workDate").addEventListener("change", (event) => changeDate(event.target.value));
   byId("addBreak").addEventListener("click", () => addBreakRow());

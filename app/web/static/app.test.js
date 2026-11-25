@@ -16,6 +16,7 @@ import {
   needsDefaultBreak,
   parseClock,
   roundUp,
+  shiftDate,
   validateDateRange,
 } from "./app.js";
 
@@ -131,6 +132,11 @@ test("validateDateRange accepts one or multiple dates and rejects invalid ranges
   assert.throws(() => validateDateRange("2026-07-20", "2026-07-18"), /on or after/);
 });
 
+test("date navigation shifts full weeks across month and year boundaries", () => {
+  assert.equal(shiftDate("2026-10-12", -7), "2026-10-05");
+  assert.equal(shiftDate("2026-12-29", 7), "2027-01-05");
+});
+
 test("live sign-off applies default breaks, rounding and date guards without mutation", () => {
   const entry = { date: "2026-10-12", check_in: "08:00", check_out: null, breaks: [] };
   const now = clock => ({ date: entry.date, clock });
@@ -221,6 +227,14 @@ test("tracker updates live estimates every minute without saving checkout", asyn
     assert.equal(element("workDate").value, "2026-10-11");
     assert.equal(element("goToToday").hidden, false);
     element("goToToday").click();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(element("workDate").value, "2026-10-12");
+    assert.equal(element("goToToday").hidden, true);
+    element("previousWeek").click();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(element("workDate").value, "2026-10-05");
+    assert.equal(element("goToToday").hidden, false);
+    element("nextWeek").click();
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(element("workDate").value, "2026-10-12");
     assert.equal(element("goToToday").hidden, true);
