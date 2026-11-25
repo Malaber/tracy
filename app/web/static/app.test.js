@@ -6,6 +6,7 @@ import {
   monthForecast,
   calculateDraft,
   calculateSessions,
+  projectTimeBreakdown,
   sessionAction,
   projectEntry,
   projectStatistics,
@@ -37,6 +38,31 @@ test("duration helpers preserve signs and rounding", () => {
   assert.equal(formatDuration(-90, { signed: true, decimal: true }), "−1.50 h");
   assert.equal(formatDuration(90, { signed: true, decimal: true }), "+1.50 h");
   assert.match(localISODate(new Date(2026, 6, 18, 12)), /^2026-07-18$/);
+});
+
+test("project breakdown assigns day rounding and the remaining booked time", () => {
+  assert.deepEqual(projectTimeBreakdown({
+    sessions: [
+      { project_id: 3, start: 480, end: 630, break_minutes: null },
+      { project_id: 7, start: 645, end: 700, break_minutes: null },
+    ],
+  }, 210), [
+    { project_id: 3, minutes: 150 },
+    { project_id: 7, minutes: 60 },
+  ]);
+  assert.deepEqual(projectTimeBreakdown({
+    sessions: null,
+    project_allocations: [{ project_id: 7, minutes: 120 }],
+    default_project_id: 3,
+  }, 255), [
+    { project_id: 7, minutes: 120 },
+    { project_id: 3, minutes: 135 },
+  ]);
+  assert.deepEqual(projectTimeBreakdown({
+    sessions: null,
+    project_allocations: [],
+    default_project_id: null,
+  }, 45), [{ project_id: null, minutes: 45 }]);
 });
 
 test("calculateDraft handles breaks, rounding, overnight ranges, and incomplete days", () => {

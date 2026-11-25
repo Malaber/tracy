@@ -17,6 +17,46 @@ public struct WorkSession: Codable, Equatable, Sendable {
 }
 
 extension EntryPayload {
+    public func projectTimeBreakdown(billableMinutes: Int?, rounding: Int, currentMinute: Int? = nil) -> [ProjectTime] {
+        var totals: [Int?: Int] = [:]
+        var exact = 0
+        var lastProjectId: Int?
+
+        if let sessions {
+            for (index, session) in sessions.enumerated() {
+                let end = session.end ?? (index == sessions.count - 1 ? currentMinute : nil)
+                guard let end, end > session.start else { continue }
+                let span = end - session.start
+                let deduction = session.breakMinutes ?? (span > 360 ? 30 : 0)
+                guard deduction < span else { continue }
+                let minutes = span - deduction
+                totals[session.projectId, default: 0] += minutes
+                exact += minutes
+                lastProjectId = session.projectId
+            }
+            let billable = billableMinutes ?? ((exact + max(1, rounding) - 1) / max(1, rounding) * max(1, rounding))
+            if exact > 0 { totals[lastProjectId, default: 0] += max(0, billable - exact) }
+        } else {
+            for booking in projectAllocations ?? [] {
+                totals[booking.projectId, default: 0] += booking.minutes
+                exact += booking.minutes
+            }
+            let total = billableMinutes ?? exact
+            totals[defaultProjectId, default: 0] += max(0, total - exact)
+        }
+
+        return totals.map { ProjectTime(projectId: $0.key, minutes: $0.value) }
+            .filter { $0.minutes > 0 }
+            .sorted { left, right in
+                switch (left.projectId, right.projectId) {
+                case let (left?, right?): left < right
+                case (_?, nil): true
+                case (nil, _?): false
+                case (nil, nil): false
+                }
+            }
+    }
+
     public var sessionValidation: String? {
         guard let sessions else { return nil }
         if sessions.count > 50 { return "Use at most 50 sessions." }

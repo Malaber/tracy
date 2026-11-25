@@ -257,6 +257,12 @@ input:hover, select:hover, textarea:hover { border-color: #aeb7c5; }
 .summary-list dt, .summary-list dd { margin: 0; font-size: 12px; }
 .summary-list dt { color: #bfcae0; }
 .summary-list dd { font-weight: 740; }
+.project-time-breakdown { margin-top: 10px; border-top: 1px solid rgb(255 255 255 / 14%); }
+.project-time-breakdown summary { padding: 12px 0 4px; cursor: pointer; font-size: 13px; font-weight: 700; }
+.project-time-list { display: grid; }
+.project-time-row { display: flex; justify-content: space-between; gap: 12px; padding: 8px 0; font-size: 12px; }
+.project-time-row span { overflow-wrap: anywhere; color: #bfcae0; }
+.project-time-row strong { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .week-card { padding: 23px; }
 .week-card h2 { font-size: 19px; }
 .balance-badge { padding: 6px 8px; border-radius: 8px; background: #f2f4f7; color: #475467; font-size: 11px; font-weight: 800; }

@@ -420,6 +420,24 @@ private actor MockServer: EntrySyncService {
     #expect(json["default_project_id"] is NSNull)
 }
 
+@Test func projectTimeBreakdownIncludesTimedAndManualBookings() {
+    let sessions = EntryPayload(sessions: [
+        .init(projectId: 3, start: 480, end: 630),
+        .init(projectId: 7, start: 645, end: 700),
+    ])
+    #expect(sessions.projectTimeBreakdown(billableMinutes: 210, rounding: 15) == [
+        .init(projectId: 3, minutes: 150),
+        .init(projectId: 7, minutes: 60),
+    ])
+
+    let bookings = EntryPayload(
+        projectAllocations: [.init(projectId: 7, minutes: 120)], defaultProjectId: 3)
+    #expect(bookings.projectTimeBreakdown(billableMinutes: 255, rounding: 15) == [
+        .init(projectId: 3, minutes: 135),
+        .init(projectId: 7, minutes: 120),
+    ])
+}
+
 @Test func automaticBreakDisappearsWhenCheckoutShortened() {
     var payload = EntryPayload(checkIn: "08:44", checkOut: "17:00").applyingDefaultBreak(previous: .init())
     #expect(payload.breaks.first?.automatic == true)

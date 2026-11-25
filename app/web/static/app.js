@@ -105,6 +105,40 @@ export function calculateSessions(sessions, rounding = 15, now = null) {
   return { exact, billable: roundUp(exact, rounding), breakMinutes };
 }
 
+export function projectTimeBreakdown(entry, billableMinutes, currentMinute = null) {
+  const minutesByProject = new Map();
+  const add = (projectId, minutes) => {
+    if (minutes > 0) minutesByProject.set(projectId ?? null, (minutesByProject.get(projectId ?? null) || 0) + minutes);
+  };
+
+  if (entry?.sessions != null) {
+    let exact = 0;
+    let lastProjectId = null;
+    for (const [index, session] of entry.sessions.entries()) {
+      const end = session.end ?? (index === entry.sessions.length - 1 ? currentMinute : null);
+      if (end == null || end <= session.start) continue;
+      const span = end - session.start;
+      const deduction = session.break_minutes ?? (span > 360 ? 30 : 0);
+      if (deduction >= span) continue;
+      const sessionMinutes = span - deduction;
+      add(session.project_id, sessionMinutes);
+      exact += sessionMinutes;
+      lastProjectId = session.project_id ?? null;
+    }
+    if (exact > 0 && billableMinutes != null) add(lastProjectId, billableMinutes - exact);
+  } else {
+    const bookings = entry?.project_allocations ?? [];
+    let explicitlyBooked = 0;
+    for (const booking of bookings) {
+      add(booking.project_id, booking.minutes);
+      explicitlyBooked += booking.minutes;
+    }
+    add(entry?.default_project_id, Math.max(0, (billableMinutes ?? explicitlyBooked) - explicitlyBooked));
+  }
+
+  return [...minutesByProject.entries()].map(([projectId, minutes]) => ({ project_id: projectId, minutes }));
+}
+
 export function sessionAction(entry, action, minute, projectId) {
   let sessions = structuredClone(entry.sessions ?? []);
   if (entry.sessions == null && entry.check_in) {
@@ -430,6 +464,10 @@ function updateLiveSummary() {
       breaks: draft.breaks,
       rounding: state.preferences.rounding_minutes,
     }));
+    const now = serverNow();
+    const currentMinute = state.currentDate === now.date ? parseClock(now.clock)
+      : shiftDate(state.currentDate, 1) === now.date ? parseClock(now.clock) + 1440 : null;
+    renderProjectTimeBreakdown(draft, calculated.billable, currentMinute);
     if (draft.sessions != null) {
       [...byId("sessionList").children].forEach((row, index) => {
         const session = draft.sessions[index];
@@ -467,10 +505,31 @@ function updateLiveSummary() {
     byId("dayProgress").style.width = "0%";
     byId("dayProgressTrack").setAttribute("aria-valuenow", "0");
     byId("dayProgressText").textContent = "— / 8 h";
+    byId("projectTimeBreakdown").hidden = true;
     showFormError(error.message);
   }
   if (state.weekData) renderWeekSummary(state.weekData);
   if (state.statisticsData) renderStatistics(state.statisticsData);
+}
+
+function renderProjectTimeBreakdown(entry, billableMinutes, currentMinute) {
+  const details = byId("projectTimeBreakdown");
+  const projects = projectTimeBreakdown(entry, billableMinutes, currentMinute)
+    .sort((left, right) => right.minutes - left.minutes);
+  const list = byId("projectTimeList");
+  list.replaceChildren();
+  for (const item of projects) {
+    const row = document.createElement("div");
+    row.className = "project-time-row";
+    const name = state.projects.projects.find(project => project.id === item.project_id)?.name ?? "Unassigned";
+    const label = document.createElement("span");
+    label.textContent = name;
+    const duration = document.createElement("strong");
+    duration.textContent = formatDuration(item.minutes);
+    row.append(label, duration);
+    list.append(row);
+  }
+  details.hidden = projects.length === 0;
 }
 
 function renderProjectOptions(select, selected) {

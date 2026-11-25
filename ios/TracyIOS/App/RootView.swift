@@ -121,6 +121,19 @@ struct TodayView: View {
     private var minutes: Int { store.signOffEstimate?.billableMinutes ?? entry.billableMinutes ?? 0 }
     private var breaks: Int { store.signOffEstimate?.breakMinutes ?? entry.breakMinutes }
     private var progress: Double { min(1, max(0, Double(minutes) / 480)) }
+    private var projectTimeBreakdown: [ProjectTime] {
+        let currentMinute: Int?
+        if entry.date == store.today, entry.sessions?.last?.end == nil {
+            let parts = Clock.calendar(timezone: store.snapshot.timezone).dateComponents([.hour, .minute], from: store.currentDate)
+            currentMinute = parts.hour.map { $0 * 60 + (parts.minute ?? 0) }
+        } else {
+            currentMinute = nil
+        }
+        return entry.payload.projectTimeBreakdown(
+            billableMinutes: store.signOffEstimate?.billableMinutes ?? entry.billableMinutes,
+            rounding: store.snapshot.roundingMinutes ?? 15,
+            currentMinute: currentMinute)
+    }
 
     var body: some View {
         Group {
@@ -350,6 +363,19 @@ struct TodayView: View {
                 dayValue("Check-out", value: (entry.checkOut ?? "Working") + (entry.checkOutNextDay ? " · next day" : ""), symbol: "rectangle.portrait.and.arrow.forward")
                 MetricRow(title: "Break time (deducted)", value: Clock.duration(breaks), symbol: "cup.and.saucer")
                 MetricRow(title: "Total billable time", value: Clock.duration(minutes), symbol: "clock")
+                if !projectTimeBreakdown.isEmpty {
+                    DisclosureGroup("Time by project") {
+                        ForEach(projectTimeBreakdown) { item in
+                            let name = item.projectId.flatMap { id in store.projects.first { $0.id == id }?.name } ?? "Unassigned"
+                            LabeledContent {
+                                Text(Clock.duration(item.minutes)).monospacedDigit()
+                            } label: {
+                                Text(name)
+                            }
+                        }
+                    }
+                    .accessibilityIdentifier("projectTimeBreakdown")
+                }
                 ForEach(Array((entry.sessions ?? []).enumerated()), id: \.offset) { _, session in
                     let project = store.projects.first { $0.id == session.projectId }?.name ?? "Unassigned"
                     MetricRow(title: project, value: "\(WorkSession.clock(session.start)) – \(session.end.map(WorkSession.clock) ?? "Working")", symbol: "folder")
