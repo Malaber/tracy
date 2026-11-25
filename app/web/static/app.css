@@ -245,7 +245,9 @@ input:hover, select:hover, textarea:hover { border-color: #aeb7c5; }
 .notes-field label span { color: #98a2b3; font-weight: 500; }
 .entry-actions { display: flex; justify-content: space-between; gap: 13px; margin-top: 20px; }
 .entry-secondary-actions { display: flex; flex-wrap: wrap; gap: 9px; }
-.entry-actions .primary-button { min-width: 180px; }
+.entry-save-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 9px; }
+.entry-save-actions .primary-button { min-width: 120px; }
+.autosave-status { color: var(--muted); font-size: 12px; }
 .vacation-button.is-active { border-color: #c4b5fd; background: var(--vacation-pale); color: var(--vacation); }
 .form-error { margin-top: 14px; padding: 10px 12px; border-radius: 10px; background: #fff1f1; color: var(--danger); font-size: 13px; font-weight: 650; }
 
@@ -437,9 +439,11 @@ td strong { font-weight: 760; }
   .break-row > select { grid-column: 1; }
   .break-row > div { grid-column: 1; }
   .break-row .remove-break { grid-column: 2; grid-row: 1 / span 2; }
-  .entry-actions { align-items: stretch; flex-direction: column-reverse; }
+  .entry-actions { align-items: stretch; flex-direction: column; }
   .entry-secondary-actions { display: grid; grid-template-columns: 1fr 1fr; }
-  .entry-actions .primary-button { width: 100%; }
+  .entry-save-actions { justify-content: flex-end; }
+  .autosave-status { flex-basis: 100%; text-align: right; }
+  .entry-save-actions .primary-button { flex: 1; }
   .date-range-fields { grid-template-columns: 1fr; }
   .vacation-actions { display: grid; grid-template-columns: 1fr 1fr; }
   .vacation-actions .close-vacation { grid-column: 1 / -1; grid-row: 2; }

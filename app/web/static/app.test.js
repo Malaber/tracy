@@ -330,6 +330,105 @@ test("project sessions preserve repeated projects, exclude gaps and deduct only 
 });
 
 
+test("web autosaves valid day edits and undo restores the previous saved entry", async () => {
+  const { JSDOM } = await import("jsdom");
+  const dom = new JSDOM(await fs.readFile(new URL("../templates/index.html", import.meta.url), "utf8"), { url: "https://tracy.example" });
+  const keys = ["document", "location", "fetch", "Date", "setInterval"];
+  const originals = Object.fromEntries(keys.map(key => [key, globalThis[key]]));
+  let now = "2026-10-12T14:00:00Z";
+  let writes = 0;
+  let entry = {
+    date: "2026-10-12", saved: false, revision: "missing", is_day_off: false,
+    check_in: null, check_out: null, check_out_next_day: false, breaks: [],
+    project_allocations: [], default_project_id: null, sessions: null,
+    project_bookings: [], exact_minutes: null, billable_minutes: null, break_minutes: 0,
+    status: "empty", notes: "",
+  };
+  const stats = {
+    start: "2026-10-01", end: "2026-10-31", weeks: [], project_totals: [],
+    summary: { exact_minutes: 0, billable_minutes: 0, target_minutes: 2400, balance_minutes: -2400,
+      completed_days: 0, expected_workdays: 20, weekend_days: 8, holiday_workdays: 0, day_off_workdays: 0 },
+    days: [{ date: entry.date, weekday: "Monday", is_workday: true, is_weekend: false,
+      is_day_off: false, holiday: null, status: "empty", exact_minutes: 0,
+      billable_minutes: 0, balance_minutes: -480 }],
+  };
+  try {
+    globalThis.document = dom.window.document;
+    globalThis.location = dom.window.location;
+    globalThis.Date = class extends originals.Date {
+      constructor(...args) { super(...(args.length ? args : [now])); }
+    };
+    globalThis.setInterval = () => {};
+    globalThis.fetch = async (url, options = {}) => {
+      if (url.endsWith("/meta")) return { ok: true, json: async () => ({ timezone: "UTC", federal_states: {} }) };
+      if (url.endsWith("/projects")) return { ok: true, json: async () => ({ projects: [], default_project_id: null }) };
+      if (url.endsWith("/preferences")) return { ok: true, json: async () => ({ federal_state: "DE", rounding_minutes: 15, daily_target_minutes: 480 }) };
+      if (url.includes("/statistics?")) return { ok: true, json: async () => structuredClone(stats) };
+      if (url.includes("/entries/") && options.method === "PUT") {
+        assert.equal(options.headers["If-Match"], entry.revision);
+        entry = { ...entry, ...JSON.parse(options.body), saved: true, revision: `r${++writes}` };
+        return { ok: true, json: async () => structuredClone(entry) };
+      }
+      if (url.includes("/entries/")) return { ok: true, json: async () => structuredClone(entry) };
+      throw new Error(`Unexpected request: ${url}`);
+    };
+    await import(`./app.js?autosave-test=${originals.Date.now()}`);
+    const el = id => document.getElementById(id);
+    for (let i = 0; i < 100 && el("saveStatus").textContent.startsWith("Changes save"); i++) {
+      await new Promise(resolve => setImmediate(resolve));
+    }
+    assert.equal(el("saveStatus").textContent, "Ready — changes save automatically");
+    el("notes").value = "First note";
+    el("notes").dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+    for (let i = 0; i < 30 && writes < 1; i++) await new Promise(resolve => setTimeout(resolve, 50));
+    assert.equal(writes, 1);
+    assert.equal(entry.notes, "First note");
+    assert.equal(el("undoEntry").disabled, false, el("saveStatus").textContent);
+
+    el("checkIn").value = "08:00";
+    el("checkIn").dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+    for (let i = 0; i < 30 && writes < 2; i++) await new Promise(resolve => setTimeout(resolve, 50));
+    assert.equal(writes, 2);
+    assert.equal(entry.check_in, "08:00");
+
+    el("undoEntry").click();
+    for (let i = 0; i < 30 && el("saveStatus").textContent !== "Last save undone"; i++) await new Promise(resolve => setTimeout(resolve, 50));
+    assert.equal(writes, 3);
+    assert.equal(entry.check_in, null);
+    assert.equal(entry.notes, "First note");
+    assert.equal(el("checkIn").value, "");
+    assert.equal(el("undoEntry").disabled, true);
+    assert.equal(el("saveStatus").textContent, "Last save undone");
+
+    el("notes").value = "Another saved note";
+    el("notes").dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+    for (let i = 0; i < 30 && (writes < 4 || el("undoEntry").disabled); i++) await new Promise(resolve => setTimeout(resolve, 50));
+    assert.equal(writes, 4);
+    assert.equal(entry.notes, "Another saved note");
+
+    el("notes").value = "Unsaved note";
+    el("notes").dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+    el("undoEntry").click();
+    for (let i = 0; i < 30 && (el("saveStatus").textContent !== "Unsaved changes discarded" || el("undoEntry").disabled); i++) await new Promise(resolve => setTimeout(resolve, 50));
+    assert.equal(writes, 4);
+    assert.equal(el("notes").value, "Another saved note");
+    assert.equal(el("undoEntry").disabled, false, el("saveStatus").textContent);
+
+    el("undoEntry").click();
+    for (let i = 0; i < 30 && el("saveStatus").textContent !== "Last save undone"; i++) await new Promise(resolve => setTimeout(resolve, 50));
+    assert.equal(writes, 5);
+    assert.equal(el("notes").value, "First note");
+    assert.equal(el("undoEntry").disabled, true);
+    await new Promise(resolve => setTimeout(resolve, 25));
+  } finally {
+    for (const [key, value] of Object.entries(originals)) {
+      if (value === undefined) delete globalThis[key]; else globalThis[key] = value;
+    }
+    dom.window.close();
+  }
+});
+
+
 test("session UI saves chosen project and time, renders editable sessions, and keeps revision headers", async () => {
   const { JSDOM } = await import("jsdom");
   const dom = new JSDOM(await fs.readFile(new URL("../templates/index.html", import.meta.url), "utf8"), {url:"https://tracy.example"});

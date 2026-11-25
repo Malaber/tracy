@@ -129,7 +129,11 @@
                 <button id="deleteDay" class="danger-button" type="button">Clear day</button>
                 <button id="vacationAction" class="secondary-button vacation-button" type="button" aria-pressed="false">Mark vacation</button>
               </div>
-              <button id="saveEntry" class="primary-button" type="button">Save working day</button>
+              <div class="entry-save-actions">
+                <span id="saveStatus" class="autosave-status" role="status" aria-live="polite">Changes save automatically.</span>
+                <button id="undoEntry" class="secondary-button" type="button" aria-label="Undo last save" disabled>Undo</button>
+                <button id="saveEntry" class="primary-button" type="button">Save now</button>
+              </div>
             </div>
           </section>
 

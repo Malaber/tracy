@@ -312,6 +312,15 @@ const state = {
   meta: { federal_states: {} },
   period: "month",
   statisticsAnchor: localISODate(),
+  autoSaveTimer: null,
+  savePromise: null,
+  saveAgain: false,
+  isRenderingEntry: false,
+  isUndoing: false,
+  formValid: true,
+  dirty: false,
+  editVersion: 0,
+  undoByDate: new Map(),
 };
 
 const byId = (id) => document.getElementById(id);
@@ -328,6 +337,49 @@ function showFormError(message = "") {
   const error = byId("formError");
   error.textContent = message;
   error.hidden = !message;
+}
+
+function setSaveStatus(message) {
+  byId("saveStatus").textContent = message;
+}
+
+function updateUndoButton() {
+  byId("undoEntry").disabled = Boolean(state.savePromise || state.isUndoing)
+    || (!state.dirty && !state.undoByDate.has(state.currentDate));
+}
+
+function scheduleAutoSave() {
+  if (state.isRenderingEntry || state.isUndoing || !state.entry) return;
+  state.editVersion += 1;
+  state.dirty = true;
+  clearTimeout(state.autoSaveTimer);
+  state.autoSaveTimer = null;
+  if (!state.formValid) {
+    setSaveStatus("Fix errors before saving.");
+    updateUndoButton();
+    return;
+  }
+  setSaveStatus("Unsaved changes");
+  updateUndoButton();
+  state.autoSaveTimer = setTimeout(() => {
+    state.autoSaveTimer = null;
+    saveEntry({ auto: true });
+  }, 650);
+}
+
+async function flushAutoSave() {
+  while (true) {
+    clearTimeout(state.autoSaveTimer);
+    state.autoSaveTimer = null;
+    if (!state.formValid) return false;
+    if (state.savePromise) {
+      state.saveAgain = true;
+      await state.savePromise;
+      continue;
+    }
+    if (!state.dirty) return true;
+    if (!await saveEntry({ auto: true })) return false;
+  }
 }
 
 function updateDateHeading() {
@@ -387,23 +439,30 @@ function addBreakRow(item = { mode: "duration", duration_minutes: 30, start: "",
       values.className = "break-values range-inputs";
       values.innerHTML = `<input class="break-start" type="time" step="60" aria-label="Break start" value="${escapeHtml(item.start ?? "")}"><input class="break-end" type="time" step="60" aria-label="Break end" value="${escapeHtml(item.end ?? "")}">`;
     }
-    values.querySelectorAll("input").forEach((input) => input.addEventListener("input", () => { row.dataset.automatic = "false"; updateLiveSummary(); }));
+    values.querySelectorAll("input").forEach((input) => input.addEventListener("input", () => {
+      row.dataset.automatic = "false";
+      updateLiveSummary();
+      scheduleAutoSave();
+    }));
   };
   mode.addEventListener("change", () => {
     row.dataset.automatic = "false";
     item = { mode: mode.value, duration_minutes: 30, start: "", end: "" };
     renderFields();
     updateLiveSummary();
+    scheduleAutoSave();
   });
   row.querySelector(".remove-break").addEventListener("click", () => {
     row.remove();
     updateEmptyBreaks();
     updateLiveSummary();
+    scheduleAutoSave();
   });
   renderFields();
   byId("breakList").append(row);
   updateEmptyBreaks();
   updateLiveSummary();
+  scheduleAutoSave();
 }
 
 function updateEmptyBreaks() {
@@ -496,8 +555,10 @@ function updateLiveSummary() {
     const project = state.projects.projects.find(item => item.id === draft.default_project_id);
     byId("bookingSummary").textContent = `${formatDuration(booked)} explicitly booked · ${formatDuration(remaining)} ${project ? "to " + project.name : "unassigned"}`;
     if (calculated.billable != null && draft.check_out && booked > calculated.billable) throw new Error("Project bookings exceed this day's billable time.");
+    state.formValid = true;
     showFormError();
   } catch (error) {
+    state.formValid = false;
     byId("breakDeduction").textContent = "";
     byId("billableHours").textContent = "—";
     byId("exactDuration").textContent = "—";
@@ -553,8 +614,10 @@ function addBookingRow(item = {}) {
   renderProjectOptions(row.querySelector("select"), item.project_id);
   row.querySelector("select").querySelector('option[value=""]').textContent = "Choose project";
   row.querySelector("input").value = (item.minutes ?? 120) / 60;
-  row.addEventListener("input", updateLiveSummary);
-  row.querySelector("button").onclick = () => { row.remove(); updateLiveSummary(); };
+  const updateBooking = () => { updateLiveSummary(); scheduleAutoSave(); };
+  row.addEventListener("input", updateBooking);
+  row.addEventListener("change", updateBooking);
+  row.querySelector("button").onclick = () => { row.remove(); updateLiveSummary(); scheduleAutoSave(); };
   byId("bookingList").append(row);
 }
 
@@ -594,8 +657,8 @@ function setupProjects() {
   byId("manageProjects").onclick = () => { renderProjects(); byId("projectsDialog").showModal(); };
   byId("closeProjects").onclick = () => byId("projectsDialog").close();
   byId("defaultProject").onchange = event => projectMutation("/projects/default", "PUT", { project_id: Number(event.target.value) || null });
-  byId("dayProject").onchange = updateLiveSummary;
-  byId("addBooking").onclick = () => { addBookingRow(); updateLiveSummary(); };
+  byId("dayProject").onchange = () => { updateLiveSummary(); scheduleAutoSave(); };
+  byId("addBooking").onclick = () => { addBookingRow(); updateLiveSummary(); scheduleAutoSave(); };
   byId("createProjectForm").onsubmit = async event => {
     event.preventDefault();
     if (await projectMutation("/projects", "POST", { name: byId("projectName").value.trim() })) byId("projectName").value = "";
@@ -603,26 +666,35 @@ function setupProjects() {
 }
 
 function renderEntry(entry) {
-  state.entry = entry;
-  renderSessions(entry.sessions);
-  if (entry.date === serverNow().date) state.todayEntry = entry;
-  byId("checkIn").value = entry.check_in || "";
-  byId("checkOut").value = entry.check_out || "";
-  byId("nextDayCheckout").checked = entry.check_out_next_day;
-  byId("notes").value = entry.notes || "";
-  renderProjectOptions(byId("dayProject"), entry.saved ? entry.default_project_id : state.projects.default_project_id);
-  byId("bookingList").replaceChildren();
-  (entry.project_allocations || []).forEach(addBookingRow);
-  byId("breakList").replaceChildren();
-  entry.breaks.forEach(addBreakRow);
-  updateEmptyBreaks();
-  setDayStatus(entry.status, entry.is_day_off);
-  byId("deleteDay").disabled = !entry.saved;
-  const vacationAction = byId("vacationAction");
-  vacationAction.classList.toggle("is-active", entry.is_day_off);
-  vacationAction.setAttribute("aria-pressed", String(Boolean(entry.is_day_off)));
-  vacationAction.textContent = entry.is_day_off ? "Manage vacation" : "Mark vacation";
-  updateLiveSummary();
+  state.isRenderingEntry = true;
+  try {
+    state.entry = entry;
+    state.dirty = false;
+    state.formValid = true;
+    if (entry.date === serverNow().date) state.todayEntry = entry;
+    renderSessions(entry.sessions);
+    byId("checkIn").value = entry.check_in || "";
+    byId("checkOut").value = entry.check_out || "";
+    byId("nextDayCheckout").checked = entry.check_out_next_day;
+    byId("notes").value = entry.notes || "";
+    renderProjectOptions(byId("dayProject"), entry.saved ? entry.default_project_id : state.projects.default_project_id);
+    byId("bookingList").replaceChildren();
+    (entry.project_allocations || []).forEach(addBookingRow);
+    byId("breakList").replaceChildren();
+    entry.breaks.forEach(addBreakRow);
+    updateEmptyBreaks();
+    setDayStatus(entry.status, entry.is_day_off);
+    byId("deleteDay").disabled = !entry.saved;
+    const vacationAction = byId("vacationAction");
+    vacationAction.classList.toggle("is-active", entry.is_day_off);
+    vacationAction.setAttribute("aria-pressed", String(Boolean(entry.is_day_off)));
+    vacationAction.textContent = entry.is_day_off ? "Manage vacation" : "Mark vacation";
+    updateLiveSummary();
+  } finally {
+    state.isRenderingEntry = false;
+  }
+  setSaveStatus(entry.saved ? "All changes saved" : "Ready — changes save automatically");
+  updateUndoButton();
 }
 
 async function loadEntry() {
@@ -636,40 +708,170 @@ async function loadEntry() {
 }
 
 async function changeDate(value) {
+  if (value === state.currentDate) return;
+  if (!await flushAutoSave()) {
+    showToast(state.formValid ? "This day could not be saved. Keep it open and retry." : "Fix the entry before changing days.");
+    return;
+  }
   state.currentDate = value;
   await Promise.all([loadEntry(), loadWeekSummary()]);
 }
 
-async function saveEntry() {
+function payloadForEntry(entry) {
+  return {
+    sessions: entry.sessions ?? null,
+    check_in: entry.check_in ?? null,
+    check_out: entry.check_out ?? null,
+    check_out_next_day: Boolean(entry.check_out_next_day),
+    breaks: entry.breaks ?? [],
+    notes: entry.notes ?? "",
+    default_project_id: entry.default_project_id ?? null,
+    project_allocations: entry.project_allocations ?? [],
+  };
+}
+
+async function saveEntry({ auto = false } = {}) {
+  if (state.savePromise) {
+    state.saveAgain = true;
+    return state.savePromise;
+  }
+  clearTimeout(state.autoSaveTimer);
+  state.autoSaveTimer = null;
+  if (!state.formValid) {
+    setSaveStatus("Fix errors before saving.");
+    return false;
+  }
+  if (!state.entry) return false;
+
+  let payload;
+  try {
+    payload = collectDraft();
+  } catch (error) {
+    showFormError(error.message);
+    state.formValid = false;
+    setSaveStatus("Fix errors before saving.");
+    return false;
+  }
+
   const button = byId("saveEntry");
+  const date = state.currentDate;
+  const editVersion = state.editVersion;
+  const previous = structuredClone(state.entry);
   button.disabled = true;
   showFormError();
+  setSaveStatus("Saving…");
+  const request = (async () => {
+    try {
+      const saved = await api(`/entries/${date}`, {
+        method: "PUT",
+        headers: { "If-Match": previous.revision ?? "missing" },
+        body: JSON.stringify(payload),
+      });
+      state.undoByDate.set(date, previous);
+      state.entry = saved;
+      if (date === serverNow().date) state.todayEntry = saved;
+      if (date === state.currentDate && editVersion === state.editVersion) {
+        renderEntry(saved);
+        setSaveStatus("All changes saved");
+      } else {
+        state.dirty = true;
+        setSaveStatus("Saved — newer changes pending");
+      }
+      updateUndoButton();
+      if (!auto) showToast("Working day saved.");
+      await loadWeekSummary();
+      return true;
+    } catch (error) {
+      if (date === state.currentDate) {
+        showFormError(error.message);
+        setSaveStatus("Save failed — your changes are still here");
+      }
+      state.dirty = true;
+      updateUndoButton();
+      return false;
+    } finally {
+      button.disabled = false;
+      state.savePromise = null;
+      const saveAgain = state.saveAgain && state.dirty && state.formValid;
+      state.saveAgain = false;
+      updateUndoButton();
+      if (saveAgain) {
+        clearTimeout(state.autoSaveTimer);
+        state.autoSaveTimer = setTimeout(() => {
+          state.autoSaveTimer = null;
+          saveEntry({ auto: true });
+        }, 0);
+      }
+    }
+  })();
+  state.savePromise = request;
+  updateUndoButton();
+  return request;
+}
+
+async function undoEntry() {
+  if (state.savePromise || !state.entry) return;
+  clearTimeout(state.autoSaveTimer);
+  state.autoSaveTimer = null;
+  state.saveAgain = false;
+  const date = state.currentDate;
+  const discardPendingChanges = state.dirty;
+  const target = discardPendingChanges ? state.entry : (state.undoByDate.get(date) ?? state.entry);
+  if (!state.dirty && !state.undoByDate.has(date)) return;
+
+  state.isUndoing = true;
+  updateUndoButton();
+  setSaveStatus("Undoing…");
   try {
-    renderEntry(await api(`/entries/${state.currentDate}`, {
-      method: "PUT",
-      headers: { "If-Match": state.entry?.revision ?? "missing" },
-      body: JSON.stringify(collectDraft()),
-    }));
-    showToast("Working day saved.");
+    if (target.saved) {
+      if (state.entry.saved && target.revision === state.entry.revision) {
+        renderEntry(target);
+      } else {
+        const restored = await api(`/entries/${date}`, {
+          method: "PUT",
+          headers: { "If-Match": state.entry.revision ?? "missing" },
+          body: JSON.stringify(payloadForEntry(target)),
+        });
+        renderEntry(restored);
+      }
+    } else if (state.entry.saved) {
+      await api(`/entries/${date}`, { method: "DELETE" });
+      await loadEntry();
+    } else {
+      renderEntry(target);
+    }
+    if (!discardPendingChanges) state.undoByDate.delete(date);
+    state.dirty = false;
+    state.saveAgain = false;
+    setSaveStatus(discardPendingChanges ? "Unsaved changes discarded" : "Last save undone");
+    showToast(discardPendingChanges ? "Unsaved changes discarded." : "Last save undone.");
     await loadWeekSummary();
   } catch (error) {
     showFormError(error.message);
+    setSaveStatus("Undo failed — your saved data is unchanged");
   } finally {
-    button.disabled = false;
+    state.isUndoing = false;
+    updateUndoButton();
   }
 }
 
 async function timeAction(action, minute = parseClock(serverNow().clock), projectId = undefined) {
+  if (!await flushAutoSave()) return;
   showFormError();
   try {
     const draft = collectDraft();
     const entry = { ...state.entry, ...draft };
     const selected = projectId === undefined ? (action === "check-out" ? (entry.sessions != null ? entry.sessions.at(-1)?.project_id ?? null : entry.default_project_id) : state.projects.default_project_id) : projectId;
     const sessions = sessionAction(entry, action, minute, selected);
-    renderEntry(await api(`/entries/${state.currentDate}`, {
+    const date = state.currentDate;
+    const previous = structuredClone(state.entry);
+    const saved = await api(`/entries/${date}`, {
       method: "PUT", headers: { "If-Match": state.entry?.revision ?? "missing" },
       body: JSON.stringify({ ...draft, sessions }),
-    }));
+    });
+    state.undoByDate.set(date, previous);
+    renderEntry(saved);
+    updateUndoButton();
     byId("sessionActionDialog").close();
     showToast(action === "check-in" ? "Checked in." : "Checked out.");
     await loadWeekSummary();
@@ -725,6 +927,7 @@ function appendSessionRow(session, index) {
     byId("nextDayCheckout").checked = rows.at(-1)?.querySelector(".session-end-next").checked || false;
     updateSessionAction();
     updateLiveSummary();
+    scheduleAutoSave();
   };
   row.querySelector("button").onclick = () => { row.remove(); updateBoundaries(); };
   row.addEventListener("input", updateBoundaries);
@@ -749,6 +952,7 @@ function addSession() {
   byId("checkOut").value = "";
   updateSessionAction();
   updateLiveSummary();
+  scheduleAutoSave();
 }
 
 function renderSessions(sessions) {
@@ -763,11 +967,20 @@ function renderSessions(sessions) {
 }
 
 async function deleteDay() {
+  if (!await flushAutoSave()) {
+    showToast(state.formValid ? "This day could not be saved. Keep it open and retry." : "Fix the entry before clearing the day.");
+    return;
+  }
+  const date = state.currentDate;
+  const previous = structuredClone(state.entry);
   try {
-    await api(`/entries/${state.currentDate}`, { method: "DELETE" });
+    await api(`/entries/${date}`, { method: "DELETE" });
+    state.undoByDate.set(date, previous);
     byId("deleteDialog").close();
     await loadEntry();
     await loadWeekSummary();
+    setSaveStatus("Day cleared");
+    updateUndoButton();
     showToast("Working day cleared.");
   } catch (error) {
     byId("deleteDialog").close();
@@ -1068,8 +1281,11 @@ async function initialize() {
       else rows.at(-1).querySelector(".session-end-next").checked = byId(id).checked;
     }
     updateLiveSummary();
+    scheduleAutoSave();
   }));
+  byId("notes").addEventListener("input", () => { updateLiveSummary(); scheduleAutoSave(); });
   byId("saveEntry").addEventListener("click", saveEntry);
+  byId("undoEntry").addEventListener("click", undoEntry);
   byId("checkInNow").addEventListener("click", () => timeAction("check-in"));
   byId("checkOutNow").addEventListener("click", () => timeAction("check-out"));
   byId("deleteDay").addEventListener("click", () => byId("deleteDialog").showModal());
