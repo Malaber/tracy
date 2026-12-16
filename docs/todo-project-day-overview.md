@@ -23,4 +23,13 @@ Validation: run `.codex/setup.sh`, then the shared Invoke checks that cover Java
 - Autosave and undo passed `.venv/bin/inv check-js` (17 tests), including restoring a saved version and discarding a pending edit.
 - `.codex/setup.sh` could not reach PyPI for an editable-install build dependency; the preinstalled Invoke and JavaScript dependencies still allowed both focused checks to run.
 - `.codex/setup.sh --ios` passed; `.venv/bin/inv check-ios-package` passed (32 tests).
-- Validation complete; no deployment or release was requested.
+- Initial validation completed locally.
+
+## Follow-up for the pull request
+
+- [ ] Show checkout actions in a menu on web and iOS. Switch at one shared boundary when checking into a different project, preserving the previous project and breaks.
+- [ ] Prepend a completed session before the day's first check-in. Default to 30 minutes, preview the interval, and keep the running session open.
+- [ ] Verify desktop undo with the real API, including actions that convert a single time range to timed sessions.
+- [ ] Diagnose [the scheduled Dependabot sync failure](https://github.com/Malaber/tracy/actions/runs/49220179446) and prevent the workflow from trying to rewrite itself.
+
+Cover session boundaries, invalid durations, project selection, revision conflicts, and offline persistence. Run Tracy's web, browser and native checks with Xcode 27.1. Open a PR containing both batches, verify its head and monitor all expected checks on standard runners. Leave merging to the maintainer.
