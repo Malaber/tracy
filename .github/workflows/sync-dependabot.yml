@@ -10,4 +10,6 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
-    uses: Malaber/github-workflows/.github/workflows/reusable-dependabot-sync.yml@4ac5b7efcd5ca5d4b38a65da87a63c5566729e2a
+    # Sync the live Dependabot template only. The self-updating caller tries to
+    # push a workflow edit with GITHUB_TOKEN whenever the shared repository moves.
+    uses: Malaber/github-workflows/.github/workflows/reusable-dependabot-sync.yml@7fe52acfaac5bc5570e87542fc4ddcab0f03bf1a

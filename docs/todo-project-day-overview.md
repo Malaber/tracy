@@ -27,7 +27,7 @@ Cover project totals, weekly navigation, adding sessions, autosave and undo in J
 - [x] Prepend a completed session before the day's first check-in. Default to 30 minutes, preview the interval, and keep the running session open.
 - [x] Verify desktop undo with the real API, including actions that convert a single time range to timed sessions.
 - [x] Support “Add session” after a manually entered time range on web and iOS. Preserve existing project allocations by keeping allocated ranges in the manual editor.
-- [ ] Diagnose [the scheduled Dependabot sync failure](https://github.com/Malaber/tracy/actions/runs/49220179446) and prevent the workflow from trying to rewrite itself.
+- [x] Diagnose [the scheduled Dependabot sync failure](https://github.com/Malaber/tracy/actions/runs/49220179446) and prevent the workflow from trying to rewrite itself.
 
 Cover session boundaries, invalid durations, project selection, revision conflicts, and offline persistence. Run Tracy's web, browser and native checks with Xcode 27.1. Open a PR containing both batches, verify its head and monitor all expected checks on standard runners. Leave merging to the maintainer.
 
@@ -38,3 +38,5 @@ Prepending passed 19 JavaScript tests and 34 Swift tests, including the 07:51–
 Undo now restores a complete snapshot only against the matching revision. The API rejects incomplete or stale restores and stale deletions. The Python checks passed with 107 tests, the 19 JavaScript tests passed, and Chromium verified a round trip from a time range to sessions and back.
 
 Both iPhone editor tests passed for adding another project after a completed session or a manual range. The Chromium test now waits for the editor to become interactive after checkout. It verified that appending a session preserves the first range and that Undo restores the original entry.
+
+The scheduled sync tried to update its own workflow pin after an unrelated change to the shared repository. GitHub rejected the workflow edit. Tracy's Dependabot configuration already matched the live template. The selected shared workflow revision still reads that template each week and limits its commits to `.github/dependabot.yml`. Repository permissions are unchanged.
