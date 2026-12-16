@@ -494,8 +494,40 @@ td strong { font-weight: 760; }
   .projects-modal .project-create-form { grid-template-columns: minmax(0, 1fr); }
 }
 
-.time-actions { display:flex; align-items:center; gap:8px; }
-.time-actions button { min-height:36px; min-width:36px; }
+.time-actions { position: relative; display: flex; align-items: center; gap: 4px; }
+.time-actions button { min-height: 36px; min-width: 36px; }
+.time-actions > button[aria-expanded="true"] { border-radius: 9px; background: var(--blue-pale); }
+.checkout-menu {
+  position: absolute;
+  z-index: 4;
+  top: calc(100% + 4px);
+  right: 0;
+  width: min(250px, calc(100vw - 64px));
+  padding: 5px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  box-shadow: var(--shadow);
+}
+.checkout-menu button {
+  width: 100%;
+  min-height: 44px;
+  padding: 10px 12px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--ink);
+  text-align: left;
+  font-size: 14px;
+  font-weight: 650;
+  cursor: pointer;
+}
+.checkout-menu button:hover, .checkout-menu button:focus-visible { background: var(--blue-pale); color: var(--blue-dark); }
+#sessionActionHelp:empty, #sessionActionError:empty { display: none; }
+@media (max-width: 380px) {
+  .field-label-row { flex-wrap: wrap; }
+  .time-actions { margin-left: auto; }
+}
 .session-row { display:grid; grid-template-columns:1fr 1fr; gap:12px; padding:18px 0; border-bottom:1px solid var(--line); }
 .session-row label { display:grid; gap:6px; }
 .session-row input[type=checkbox] { width:auto; justify-self:start; }

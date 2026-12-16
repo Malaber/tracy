@@ -491,7 +491,24 @@ private actor MockServer: EntrySyncService {
     #expect(throws: TracyError.self) { try payload.sessionAction(checkOut: false, minute: 1199, projectId: 1) }
     let resumed = try payload.sessionAction(checkOut: false, minute: 1230, projectId: 2)
     #expect(resumed.sessions?.count == 4)
-    #expect(throws: TracyError.self) { try resumed.sessionAction(checkOut: false, minute: 1240, projectId: 1) }
+    #expect(throws: TracyError.self) { try resumed.sessionAction(checkOut: false, minute: 1240, projectId: 2) }
+    let switched = try resumed.sessionAction(checkOut: false, minute: 1240, projectId: 1)
+    #expect(switched.sessions?.suffix(2) == [
+        WorkSession(projectId: 2, start: 1230, end: 1240), WorkSession(projectId: 1, start: 1240)
+    ])
+    #expect(switched.checkOut == nil)
+    #expect(switched.exactMinutes == 685)
+}
+
+@Test func switchingPreservesProjectBreaksAndNotes() throws {
+    let day = EntryPayload(checkIn: "08:21", breaks: [WorkBreak(durationMinutes: 10)], notes: "Keep", defaultProjectId: 1)
+    let switched = try day.sessionAction(checkOut: false, minute: 600, projectId: 2)
+    #expect(switched.sessions == [
+        WorkSession(projectId: 1, start: 501, end: 600, breakMinutes: 10), WorkSession(projectId: 2, start: 600)
+    ])
+    #expect(switched.notes == "Keep" && switched.exactMinutes == 89)
+    #expect(throws: TracyError.self) { try day.sessionAction(checkOut: false, minute: 501, projectId: 2) }
+    #expect(throws: TracyError.self) { try day.sessionAction(checkOut: false, minute: 490, projectId: 2) }
 }
 
 @Test func sessionEstimateRemindersAndManualBreakRemoval() throws {

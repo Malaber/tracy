@@ -87,6 +87,7 @@ export function projectEntry(entry, { date, clock }, rounding = 15) {
 }
 
 export function calculateSessions(sessions, rounding = 15, now = null) {
+  if (sessions.length > 50) throw new Error("Use at most 50 sessions.");
   let exact = 0, breakMinutes = 0, previousEnd = 0;
   for (const [index, session] of sessions.entries()) {
     if (!Number.isInteger(session.start) || session.start < 0 || session.start >= 2880
@@ -139,20 +140,34 @@ export function projectTimeBreakdown(entry, billableMinutes, currentMinute = nul
   return [...minutesByProject.entries()].map(([projectId, minutes]) => ({ project_id: projectId, minutes }));
 }
 
+function editableSessions(entry) {
+  if (entry.sessions != null) return structuredClone(entry.sessions);
+  if (entry.project_allocations?.length) throw new Error("This day has manual project bookings. Keep editing it in the day form; start timed sessions on a new day.");
+  if (!entry.check_in) return [];
+  const breaks = entry.breaks.reduce((sum, item) => sum + (item.mode === "duration"
+    ? item.duration_minutes : (parseClock(item.end) - parseClock(item.start) + 1440) % 1440), 0);
+  return [{
+    start: parseClock(entry.check_in),
+    end: entry.check_out ? parseClock(entry.check_out) + (entry.check_out_next_day ? 1440 : 0) : null,
+    project_id: entry.default_project_id ?? null,
+    break_minutes: entry.breaks.length && entry.breaks.every(item => item.automatic) ? null : breaks || (entry.check_out ? 0 : null),
+  }];
+}
+
 export function sessionAction(entry, action, minute, projectId) {
-  let sessions = structuredClone(entry.sessions ?? []);
-  if (entry.sessions == null && entry.check_in) {
-    if (entry.project_allocations?.length) throw new Error("This day has manual project bookings. Keep editing it in the day form; start timed sessions on a new day.");
-    const breaks = entry.breaks.reduce((sum, item) => sum + (item.mode === "duration" ? item.duration_minutes : (parseClock(item.end) - parseClock(item.start) + 1440) % 1440), 0);
-    sessions = [{ start: parseClock(entry.check_in), end: entry.check_out ? parseClock(entry.check_out) + (entry.check_out_next_day ? 1440 : 0) : null, project_id: entry.default_project_id, break_minutes: entry.breaks.length && entry.breaks.every(item => item.automatic) ? null : breaks || (entry.check_out ? 0 : null) }];
-  }
+  const sessions = editableSessions(entry);
   const last = sessions.at(-1);
   if (action === "check-out") {
     if (!last) throw new Error("Check in before checking out.");
     last.end = minute;
     last.project_id = projectId;
   } else {
-    if (last && last.end == null) throw new Error("Check out of the current session first.");
+    if (last && last.end == null) {
+      if (last.project_id === projectId) throw new Error("Already working on this project. Check out or choose a different project.");
+      last.end = minute;
+    } else if (action === "switch") {
+      throw new Error("Check in before switching projects.");
+    }
     sessions.push({start: minute, end: null, project_id: projectId, break_minutes: null});
   }
   calculateSessions(sessions);
@@ -600,6 +615,14 @@ function renderProjectOptions(select, selected) {
   select.value = selected || "";
 }
 
+function currentProject(entry) {
+  return entry.sessions != null ? entry.sessions.at(-1)?.project_id ?? null : entry.default_project_id ?? null;
+}
+
+function otherProject(excluded) {
+  return state.projects.projects.find(project => !project.archived && project.id !== excluded)?.id ?? null;
+}
+
 function collectBookings() {
   return [...byId("bookingList").children].map(row => ({
     project_id: Number(row.querySelector("select").value),
@@ -641,6 +664,7 @@ function renderProjects() {
   const selected = state.entry?.saved ? Number(byId("dayProject").value) || null : state.projects.default_project_id;
   renderProjectOptions(byId("dayProject"), selected);
   for (const row of byId("bookingList").children) renderProjectOptions(row.querySelector("select"), Number(row.querySelector("select").value));
+  for (const select of byId("sessionList").querySelectorAll("select")) renderProjectOptions(select, Number(select.value) || null);
   updateLiveSummary();
 }
 
@@ -861,19 +885,21 @@ async function timeAction(action, minute = parseClock(serverNow().clock), projec
   try {
     const draft = collectDraft();
     const entry = { ...state.entry, ...draft };
-    const selected = projectId === undefined ? (action === "check-out" ? (entry.sessions != null ? entry.sessions.at(-1)?.project_id ?? null : entry.default_project_id) : state.projects.default_project_id) : projectId;
+    const selected = projectId !== undefined ? projectId
+      : action === "check-out" ? currentProject(entry) : state.projects.default_project_id;
+    const switching = action !== "check-out" && entry.check_in && !entry.check_out;
     const sessions = sessionAction(entry, action, minute, selected);
     const date = state.currentDate;
     const previous = structuredClone(state.entry);
     const saved = await api(`/entries/${date}`, {
       method: "PUT", headers: { "If-Match": state.entry?.revision ?? "missing" },
-      body: JSON.stringify({ ...draft, sessions }),
+      body: JSON.stringify({ ...draft, sessions, breaks: [], project_allocations: [] }),
     });
     state.undoByDate.set(date, previous);
     renderEntry(saved);
     updateUndoButton();
     byId("sessionActionDialog").close();
-    showToast(action === "check-in" ? "Checked in." : "Checked out.");
+    showToast(switching ? "Project switched." : action === "check-in" ? "Checked in." : "Checked out.");
     await loadWeekSummary();
   } catch (error) {
     showFormError(error.message);
@@ -881,13 +907,36 @@ async function timeAction(action, minute = parseClock(serverNow().clock), projec
   }
 }
 
+function setCheckoutMenu(open) {
+  const trigger = byId("checkOutOptions");
+  const menu = byId("checkoutMenu");
+  trigger.setAttribute("aria-expanded", String(open));
+  menu.hidden = !open;
+  if (open) {
+    const active = Boolean(byId("checkIn").value && !byId("checkOut").value);
+    byId("switchProject").hidden = !active;
+    menu.querySelector("button:not([hidden])").focus();
+  }
+}
+
 function openSessionAction(action) {
+  setCheckoutMenu(false);
+  const entry = collectDraft();
+  const current = currentProject(entry);
+  const switching = action === "switch";
   const dialog = byId("sessionActionDialog");
   dialog.dataset.action = action;
-  byId("sessionActionHeading").textContent = action === "check-in" ? "Check in" : "Check out";
+  byId("sessionActionHeading").textContent = switching ? "Switch project" : action === "check-in" ? "Check in" : "Check out";
   byId("sessionActionTime").value = serverNow().clock;
-  byId("sessionActionNextDay").checked = false;
-  renderProjectOptions(byId("sessionActionProject"), action === "check-out" ? (state.entry?.sessions != null ? state.entry.sessions.at(-1)?.project_id ?? null : state.entry?.default_project_id) : state.projects.default_project_id);
+  byId("sessionActionNextDay").checked = Boolean(entry.sessions?.at(-1)?.start >= 1440);
+  const select = byId("sessionActionProject");
+  renderProjectOptions(select, switching ? otherProject(current) : action === "check-out" ? current : state.projects.default_project_id);
+  if (switching) select.querySelector(`option[value="${current ?? ""}"]`)?.remove();
+  byId("sessionActionHelp").textContent = switching || (action === "check-in" && entry.check_in && !entry.check_out)
+    ? "Checking in to another project ends the current session at the same time." : "";
+  byId("confirmSessionAction").textContent = switching ? "Switch project" : "Save";
+  byId("confirmSessionAction").disabled = !select.options.length;
+  if (!select.options.length) byId("sessionActionHelp").textContent = "Add another project in Manage projects first.";
   byId("sessionActionError").textContent = "";
   dialog.showModal();
 }
@@ -945,7 +994,7 @@ function addSession() {
     ? parseClock(previous.querySelector(".session-end").value) + (previous.querySelector(".session-end-next").checked ? 1440 : 0)
     : null;
   const start = previousEnd ?? parseClock(state.entry?.check_in) ?? 480;
-  const nextProject = state.projects.projects.find(project => !project.archived && project.id !== previousProject)?.id
+  const nextProject = otherProject(previousProject)
     ?? state.projects.default_project_id ?? previousProject;
   appendSessionRow({ project_id: nextProject, start, end: null, break_minutes: null }, rows.length);
   byId("checkIn").value = byId("sessionList").firstElementChild?.querySelector(".session-start").value || "";
@@ -957,6 +1006,7 @@ function addSession() {
 
 function renderSessions(sessions) {
   const active = sessions != null;
+  (active ? byId("sessionHeading") : byId("projectsHeading").parentElement).append(byId("manageProjects"));
   byId("sessionSection").hidden = !active;
   byId("breakHeading").closest("section").hidden = active;
   byId("projectsHeading").closest("section").hidden = active;
@@ -1247,7 +1297,22 @@ async function initialize() {
   [state.meta, state.preferences, state.projects] = await Promise.all([api("/meta"), api("/preferences"), api("/projects")]);
   setupProjects();
   byId("checkInOptions").onclick = () => openSessionAction("check-in");
-  byId("checkOutOptions").onclick = () => openSessionAction("check-out");
+  byId("checkOutOptions").onclick = () => setCheckoutMenu(byId("checkoutMenu").hidden);
+  byId("switchProject").onclick = () => openSessionAction("switch");
+  byId("checkoutAtTime").onclick = () => openSessionAction("check-out");
+  const checkoutActions = byId("checkoutActions");
+  document.addEventListener("click", event => {
+    if (!checkoutActions.contains(event.target)) setCheckoutMenu(false);
+  });
+  document.addEventListener("focusin", event => {
+    if (!checkoutActions.contains(event.target)) setCheckoutMenu(false);
+  });
+  checkoutActions.addEventListener("keydown", event => {
+    if (event.key === "Escape" && !byId("checkoutMenu").hidden) {
+      setCheckoutMenu(false);
+      byId("checkOutOptions").focus();
+    }
+  });
   byId("closeSessionAction").onclick = () => byId("sessionActionDialog").close();
   byId("sessionActionForm").onsubmit = event => {
     event.preventDefault();

@@ -1,31 +1,54 @@
 import SwiftUI
 import TracyCore
 
+enum SessionAction: String, Identifiable {
+    case checkIn = "Check in"
+    case checkOut = "Check out"
+    case switchProject = "Switch project"
+    var id: String { rawValue }
+}
+
 struct SessionActionSheet: View {
     @EnvironmentObject private var store: AppStore
     @Environment(\.dismiss) private var dismiss
-    let checkOut: Bool
+    let action: SessionAction
     @State private var projectId: Int?
     @State private var time = Date()
     @State private var nextDay = false
+
+    private var entry: WorkEntry { store.entry(store.today) }
+    private var currentProject: Int? {
+        entry.sessions != nil ? entry.sessions?.last?.projectId : entry.defaultProjectId
+    }
+    private var projects: [Project] {
+        store.projects.filter { project in
+            if action == .switchProject { return !project.archived && project.id != currentProject }
+            return !project.archived || project.id == projectId
+        }
+    }
 
     var body: some View {
         NavigationStack {
             Form {
                 Picker("Project", selection: $projectId) {
-                    Text("Unassigned").tag(Int?.none)
-                    ForEach(store.projects.filter { !$0.archived || $0.id == projectId }) { project in
+                    if action != .switchProject || currentProject != nil { Text("Unassigned").tag(Int?.none) }
+                    ForEach(projects) { project in
                         Text(project.name).tag(Optional(project.id))
                     }
                 }.accessibilityIdentifier("sessionProject")
                 DatePicker("Time", selection: $time, displayedComponents: [.hourAndMinute])
                     .environment(\.timeZone, TimeZone(identifier: store.snapshot.timezone) ?? .current)
                 Toggle("Next day", isOn: $nextDay)
-                Text("Choose a past or future time. Gaps between sessions are not billed.")
-                    .font(.footnote)
+                if action == .switchProject {
+                    Text(currentProject == nil && projects.isEmpty
+                         ? "Add another project in Settings first."
+                         : "The current session ends when the new project starts.").font(.footnote)
+                } else {
+                    Text("Choose a past or future time. Gaps between sessions are not billed.").font(.footnote)
+                }
                 if let error = store.error { Text(error).foregroundStyle(.red) }
             }
-            .navigationTitle(checkOut ? "Check out" : "Check in")
+            .navigationTitle(action.rawValue)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel", systemImage: "xmark") { dismiss() } }
@@ -33,14 +56,20 @@ struct SessionActionSheet: View {
                     Button("Save", systemImage: "checkmark") {
                         let parts = Clock.calendar(timezone: store.snapshot.timezone).dateComponents([.hour, .minute], from: time)
                         let minute = parts.hour! * 60 + parts.minute! + (nextDay ? 1440 : 0)
-                        if store.quickAction(checkOut: checkOut, minute: minute, projectId: projectId, useSelectedProject: true) { dismiss() }
-                    }.accessibilityIdentifier("saveSessionAction")
+                        if store.quickAction(checkOut: action == .checkOut, minute: minute, projectId: projectId, useSelectedProject: true) { dismiss() }
+                    }
+                    .disabled(action == .switchProject && (projectId == currentProject || entry.checkOut != nil || entry.checkIn == nil))
+                    .accessibilityIdentifier("saveSessionAction")
                 }
             }
             .onAppear {
                 time = store.currentDate
-                let entry = store.entry(store.today)
-                projectId = checkOut ? (entry.sessions != nil ? entry.sessions?.last?.projectId : entry.defaultProjectId) : store.snapshot.projectCatalog?.defaultProjectId
+                nextDay = (entry.sessions?.last?.start ?? 0) >= 1440
+                switch action {
+                case .checkIn: projectId = store.snapshot.projectCatalog?.defaultProjectId
+                case .checkOut: projectId = currentProject
+                case .switchProject: projectId = projects.first?.id
+                }
                 store.error = nil
             }
         }

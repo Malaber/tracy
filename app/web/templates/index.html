@@ -81,7 +81,14 @@
               <div class="time-field">
                 <div class="field-label-row">
                   <label for="checkOut">Check out</label>
-                  <span class="time-actions"><button id="checkOutNow" class="text-button" type="button">Now</button><button id="checkOutOptions" class="text-button" type="button" aria-label="Check-out project and time options" aria-haspopup="dialog">⌄</button></span>
+                  <div class="time-actions" id="checkoutActions">
+                    <button id="checkOutNow" class="text-button" type="button" aria-label="Check out now">Now</button>
+                    <button id="checkOutOptions" class="text-button" type="button" aria-label="Check-out options" aria-controls="checkoutMenu" aria-expanded="false">⌄</button>
+                    <div id="checkoutMenu" class="checkout-menu" role="group" aria-label="Check-out options" hidden>
+                      <button id="switchProject" type="button">Switch project</button>
+                      <button id="checkoutAtTime" type="button">Check out at a different time</button>
+                    </div>
+                  </div>
                 </div>
                 <input id="checkOut" type="time" step="60" autocomplete="off">
               </div>
@@ -93,7 +100,7 @@
             </label>
 
             <section id="sessionSection" class="break-section" hidden>
-              <h2>Project sessions</h2>
+              <div id="sessionHeading" class="section-heading-row"><h2>Project sessions</h2></div>
               <p>Gaps are unbilled. Each session over six hours gets a 30-minute break. Enter 0 to remove it.</p>
               <div id="sessionList"></div>
               <button id="addSession" class="secondary-button compact" type="button">+ Add session</button>
@@ -257,11 +264,12 @@
     <dialog id="sessionActionDialog" class="modal" aria-labelledby="sessionActionHeading">
       <form id="sessionActionForm">
         <div class="modal-heading"><h2 id="sessionActionHeading">Check in</h2><button type="button" id="closeSessionAction" class="icon-button" aria-label="Close">×</button></div>
+        <p id="sessionActionHelp" class="modal-copy"></p>
         <label for="sessionActionProject">Project</label><select id="sessionActionProject"></select>
         <label for="sessionActionTime">Time</label><input id="sessionActionTime" type="time" required>
         <label class="session-checkbox"><input id="sessionActionNextDay" type="checkbox"> Next day</label>
         <p id="sessionActionError" class="form-error" role="alert"></p>
-        <button type="submit" class="primary-button">Save</button>
+        <button id="confirmSessionAction" type="submit" class="primary-button">Save</button>
       </form>
     </dialog>
     <dialog id="projectsDialog" class="modal projects-modal" aria-labelledby="projectDialogHeading">

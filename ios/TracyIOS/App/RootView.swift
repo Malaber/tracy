@@ -113,7 +113,7 @@ struct TodayView: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @ScaledMetric(relativeTo: .largeTitle) private var totalSize = 44
     @State private var editing: WorkEntry?
-    @State private var showSessionAction = false
+    @State private var sessionAction: SessionAction?
     @State private var showVacation = false
     private var entry: WorkEntry { store.entry(store.today) }
     private var active: Bool { entry.checkIn != nil && entry.checkOut == nil }
@@ -174,7 +174,7 @@ struct TodayView: View {
                 }
             }
         }
-        .sheet(isPresented: $showSessionAction) { SessionActionSheet(checkOut: active) }
+        .sheet(item: $sessionAction) { action in SessionActionSheet(action: action) }
         .sheet(isPresented: $showVacation) { VacationEditor(initialDay: store.today) }
         .sheet(item: $editing) { EntryEditor(entry: $0) }
     }
@@ -335,11 +335,19 @@ struct TodayView: View {
                     .padding(.horizontal, 12).contentShape(Rectangle())
             }.accessibilityIdentifier("quickAction")
             Rectangle().fill((colorScheme == .dark ? Color.black : Color.white).opacity(0.3)).frame(width: 1, height: 28).accessibilityHidden(true)
-            Button { showSessionAction = true } label: {
-                Image(systemName: "chevron.down").font(.headline)
-                    .frame(width: 56).frame(maxHeight: .infinity).contentShape(Rectangle())
+            Group {
+                if active {
+                    Menu {
+                        Button("Switch project", systemImage: "arrow.triangle.swap") { sessionAction = .switchProject }
+                        Button("Check out at a different time", systemImage: "clock") { sessionAction = .checkOut }
+                    } label: { actionChevron }
+                    .menuStyle(.button)
+                    .menuIndicator(.hidden)
+                } else {
+                    Button { sessionAction = .checkIn } label: { actionChevron }
+                }
             }
-            .accessibilityLabel(active ? "Checkout project and time options" : "Check-in project and time options")
+            .accessibilityLabel(active ? "Check-out options" : "Check-in project and time options")
             .accessibilityIdentifier("sessionActionOptions")
         }
         .fixedSize(horizontal: false, vertical: true)
@@ -347,6 +355,11 @@ struct TodayView: View {
         .foregroundStyle(colorScheme == .dark ? Color.black : Color.white)
         .background(Color("AccentColor"), in: Capsule())
         .clipShape(Capsule())
+    }
+
+    private var actionChevron: some View {
+        Image(systemName: "chevron.down").font(.headline)
+            .frame(width: 56).frame(maxHeight: .infinity).contentShape(Rectangle())
     }
 
     private var detailsSection: some View {

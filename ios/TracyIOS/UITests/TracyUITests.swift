@@ -629,6 +629,30 @@ final class TracyUITests: XCTestCase {
     }
 
     @MainActor
+    func testSwitchProjectFromCheckoutMenu() {
+        let app = XCUIApplication()
+        app.launchArguments = testArguments + ["--ui-projects"]
+        app.launchEnvironment["TRACY_UI_JOURNAL"] = UUID().uuidString
+        app.launch()
+        let options = app.buttons["sessionActionOptions"]
+        XCTAssertTrue(reveal(options, in: app))
+        options.tap()
+        let switchProject = app.buttons["Switch project"]
+        XCTAssertTrue(switchProject.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Check out at a different time"].exists)
+        XCTAssertFalse(app.buttons["saveSessionAction"].exists)
+        switchProject.tap()
+        let save = app.buttons["saveSessionAction"]
+        XCTAssertTrue(save.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["sessionProject"].label.contains("Project Y"))
+        save.tap()
+        XCTAssertTrue(save.waitForNonExistence(timeout: 10))
+        XCTAssertEqual(app.buttons["quickAction"].label, "Check out now")
+        XCTAssertTrue(reveal(app.staticTexts["Project X"].firstMatch, in: app))
+        XCTAssertTrue(reveal(app.staticTexts["Project Y"].firstMatch, in: app))
+    }
+
+    @MainActor
     func testAddProjectSessionFromEntryEditor() {
         let app = XCUIApplication()
         app.launchArguments = testArguments + ["--ui-projects", "--ui-closed-sessions"]

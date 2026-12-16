@@ -329,6 +329,25 @@ test("project sessions preserve repeated projects, exclude gaps and deduct only 
   assert.equal(projected.exact,705);
 });
 
+test("switch and check-in close the previous project at the same minute without mutating it", () => {
+  const entry = { check_in: "08:21", default_project_id: 1, breaks: [{ mode: "duration", duration_minutes: 10 }] };
+  const sessions = sessionAction(entry, "switch", 600, 2);
+  assert.deepEqual(sessions, [
+    { start: 501, end: 600, project_id: 1, break_minutes: 10 },
+    { start: 600, end: null, project_id: 2, break_minutes: null },
+  ]);
+  assert.deepEqual(sessionAction(entry, "check-in", 600, 2), sessions);
+  const resumed = sessionAction({ sessions }, "check-in", 615, 1);
+  assert.equal(sessions[1].end, null);
+  assert.equal(resumed[1].end, 615);
+  assert.equal(resumed[2].start, 615);
+  assert.equal(calculateSessions(resumed).exact, 104);
+  assert.throws(() => sessionAction(entry, "switch", 501, 2), /follow/);
+  assert.throws(() => sessionAction(entry, "switch", 485, 2), /follow/);
+  assert.throws(() => sessionAction({ sessions: [] }, "switch", 600, 2), /Check in/);
+  assert.throws(() => sessionAction({ ...entry, project_allocations: [{}] }, "switch", 600, 2), /manual/);
+});
+
 
 test("web autosaves valid day edits and undo restores the previous saved entry", async () => {
   const { JSDOM } = await import("jsdom");
@@ -464,6 +483,13 @@ test("session UI saves chosen project and time, renders editable sessions, and k
     const el=id=>document.getElementById(id);
     for(const [action,time,project] of [["In","08:00","1"],["Out","10:30","1"],["In","10:45","2"],["Out","19:00","2"],["In","19:30","1"],["Out","20:00","1"]]) {
       el(`check${action}Options`).click();
+      if (action === "Out") {
+        assert.equal(el("sessionActionDialog").open, false);
+        assert.equal(el("checkoutMenu").hidden, false);
+        assert.equal(el("switchProject").hidden, false);
+        el("checkoutAtTime").click();
+        assert.equal(el("checkoutMenu").hidden, true);
+      }
       assert.equal(el("sessionActionDialog").open,true);
       assert.ok(!el("sessionActionProject").textContent.includes("Archived"));
       el("sessionActionProject").value=project;

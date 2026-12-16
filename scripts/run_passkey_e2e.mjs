@@ -99,6 +99,8 @@ async function main() {
     await page.reload();
     await page.waitForFunction(() => document.querySelector("#checkIn")?.value === "08:00");
     await page.locator("#checkOutOptions").click();
+    assert.equal(await page.locator("#sessionActionDialog").isVisible(), false);
+    await page.locator("#checkoutAtTime").click();
     await page.locator("#sessionActionTime").fill("13:15");
     await page.locator("#sessionActionProject").selectOption(String(projectID));
     const correctedResponse = page.waitForResponse(response =>

@@ -27,9 +27,11 @@ Validation: run `.codex/setup.sh`, then the shared Invoke checks that cover Java
 
 ## Follow-up for the pull request
 
-- [ ] Show checkout actions in a menu on web and iOS. Switch at one shared boundary when checking into a different project, preserving the previous project and breaks.
+- [x] Show checkout actions in a menu on web and iOS. Switch at one shared boundary when checking into a different project, preserving the previous project and breaks.
 - [ ] Prepend a completed session before the day's first check-in. Default to 30 minutes, preview the interval, and keep the running session open.
 - [ ] Verify desktop undo with the real API, including actions that convert a single time range to timed sessions.
 - [ ] Diagnose [the scheduled Dependabot sync failure](https://github.com/Malaber/tracy/actions/runs/49220179446) and prevent the workflow from trying to rewrite itself.
 
 Cover session boundaries, invalid durations, project selection, revision conflicts, and offline persistence. Run Tracy's web, browser and native checks with Xcode 27.1. Open a PR containing both batches, verify its head and monitor all expected checks on standard runners. Leave merging to the maintainer.
+
+The follow-up setup succeeded. Project switching passed 18 JavaScript tests, 33 Swift package tests and three focused iPhone UI tests for the menu, project selection, and resuming work.
