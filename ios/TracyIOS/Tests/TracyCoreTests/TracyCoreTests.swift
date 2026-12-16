@@ -511,6 +511,30 @@ private actor MockServer: EntrySyncService {
     #expect(throws: TracyError.self) { try day.sessionAction(checkOut: false, minute: 490, projectId: 2) }
 }
 
+@Test @MainActor func prependKeepsRunningProjectAndPersistsOffline() throws {
+    let original = EntryPayload(checkIn: "08:21", notes: "Keep", defaultProjectId: 1)
+    let day = try original.prependingSession(minutes: 30, projectId: 2)
+    #expect(day.sessions == [
+        WorkSession(projectId: 2, start: 471, end: 501), WorkSession(projectId: 1, start: 501)
+    ])
+    #expect(day.checkIn == "07:51" && day.checkOut == nil)
+    #expect(day.exactMinutes == 30 && day.notes == "Keep")
+    let switched = try day.sessionAction(checkOut: false, minute: 601, projectId: 3)
+    let earlier = try switched.prependingSession(minutes: 15, projectId: 1)
+    #expect(Array(earlier.sessions!.dropFirst()) == switched.sessions)
+    #expect(earlier.sessions?.first == WorkSession(projectId: 1, start: 456, end: 471))
+    let (journal, file) = try journal()
+    defer { try? FileManager.default.removeItem(at: file) }
+    try journal.enqueue(date: "2026-10-28", payload: earlier)
+    let restored = try OfflineJournal(file: file).entry("2026-10-28")
+    #expect(restored.sessions == earlier.sessions && restored.status == "in_progress")
+    #expect(throws: TracyError.self) { try original.prependingSession(minutes: 502, projectId: 2) }
+    #expect(throws: TracyError.self) { try original.prependingSession(minutes: 0, projectId: 2) }
+    #expect(throws: TracyError.self) { try EntryPayload().prependingSession(minutes: 5, projectId: 2) }
+    let full = EntryPayload(sessions: (10..<60).map { WorkSession(projectId: 1, start: $0, end: $0 + 1) })
+    #expect(throws: TracyError.self) { try full.prependingSession(minutes: 5, projectId: 2) }
+}
+
 @Test func sessionEstimateRemindersAndManualBreakRemoval() throws {
     var entry = WorkEntry.empty(date: "2026-10-28")
     entry.sessions = [.init(projectId: 1, start: 480, end: 630), .init(projectId: 2, start: 645)]

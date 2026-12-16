@@ -87,6 +87,7 @@
                     <div id="checkoutMenu" class="checkout-menu" role="group" aria-label="Check-out options" hidden>
                       <button id="switchProject" type="button">Switch project</button>
                       <button id="checkoutAtTime" type="button">Check out at a different time</button>
+                      <button id="prependTime" type="button">Prepend time</button>
                     </div>
                   </div>
                 </div>
@@ -266,8 +267,15 @@
         <div class="modal-heading"><h2 id="sessionActionHeading">Check in</h2><button type="button" id="closeSessionAction" class="icon-button" aria-label="Close">×</button></div>
         <p id="sessionActionHelp" class="modal-copy"></p>
         <label for="sessionActionProject">Project</label><select id="sessionActionProject"></select>
-        <label for="sessionActionTime">Time</label><input id="sessionActionTime" type="time" required>
-        <label class="session-checkbox"><input id="sessionActionNextDay" type="checkbox"> Next day</label>
+        <div id="sessionTimeFields" class="session-action-fields">
+          <label for="sessionActionTime">Time</label><input id="sessionActionTime" type="time" required>
+          <label class="session-checkbox"><input id="sessionActionNextDay" type="checkbox"> Next day</label>
+        </div>
+        <div id="prependFields" class="session-action-fields" hidden>
+          <label for="prependMinutes">Duration in minutes</label>
+          <input id="prependMinutes" type="number" min="1" step="1" inputmode="numeric" disabled required>
+          <output id="prependPreview" for="prependMinutes"></output>
+        </div>
         <p id="sessionActionError" class="form-error" role="alert"></p>
         <button id="confirmSessionAction" type="submit" class="primary-button">Save</button>
       </form>

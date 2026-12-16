@@ -5,6 +5,7 @@ enum SessionAction: String, Identifiable {
     case checkIn = "Check in"
     case checkOut = "Check out"
     case switchProject = "Switch project"
+    case prepend = "Prepend time"
     var id: String { rawValue }
 }
 
@@ -15,6 +16,8 @@ struct SessionActionSheet: View {
     @State private var projectId: Int?
     @State private var time = Date()
     @State private var nextDay = false
+    @State private var duration = "30"
+    @State private var saveError: String?
 
     private var entry: WorkEntry { store.entry(store.today) }
     private var currentProject: Int? {
@@ -27,6 +30,55 @@ struct SessionActionSheet: View {
         }
     }
 
+    private var prepended: Result<EntryPayload, Error> {
+        Result { try entry.payload.prependingSession(minutes: Int(duration) ?? 0, projectId: projectId) }
+    }
+
+    private var canSave: Bool {
+        switch action {
+        case .switchProject: return projectId != currentProject && entry.checkIn != nil && entry.checkOut == nil
+        case .prepend: return (try? prepended.get()) != nil
+        default: return true
+        }
+    }
+
+    private func save() {
+        if action == .prepend {
+            do {
+                try store.save(date: entry.date, payload: prepended.get(), baseRevision: entry.revision)
+                dismiss()
+            } catch { saveError = error.localizedDescription }
+            return
+        }
+        let parts = Clock.calendar(timezone: store.snapshot.timezone).dateComponents([.hour, .minute], from: time)
+        let minute = parts.hour! * 60 + parts.minute! + (nextDay ? 1440 : 0)
+        if store.quickAction(checkOut: action == .checkOut, minute: minute, projectId: projectId, useSelectedProject: true) {
+            dismiss()
+        }
+    }
+
+    @ViewBuilder private var prependFields: some View {
+        LabeledContent("Duration in minutes") {
+            TextField("Minutes", text: $duration)
+                .keyboardType(.numberPad)
+                .multilineTextAlignment(.trailing)
+                .accessibilityLabel("Duration in minutes")
+                .accessibilityIdentifier("prependMinutes")
+        }
+        switch prepended {
+        case .success(let payload):
+            if let first = payload.sessions?.first, let end = first.end {
+                let startLabel = WorkSession.clock(first.start) + (first.start >= 1440 ? " (+1 day)" : "")
+                let endLabel = WorkSession.clock(end) + (end >= 1440 ? " (+1 day)" : "")
+                Text("\(startLabel) – \(endLabel)").monospacedDigit().accessibilityIdentifier("prependPreview")
+                if first.deduction > 0 { Text("Includes a 30-minute automatic break.").font(.footnote) }
+            }
+            Text("The new session ends at the first check-in. Existing sessions keep their times.").font(.footnote)
+        case .failure(let error):
+            Text(error.localizedDescription).foregroundStyle(.red)
+        }
+    }
+
     var body: some View {
         NavigationStack {
             Form {
@@ -36,30 +88,30 @@ struct SessionActionSheet: View {
                         Text(project.name).tag(Optional(project.id))
                     }
                 }.accessibilityIdentifier("sessionProject")
-                DatePicker("Time", selection: $time, displayedComponents: [.hourAndMinute])
-                    .environment(\.timeZone, TimeZone(identifier: store.snapshot.timezone) ?? .current)
-                Toggle("Next day", isOn: $nextDay)
-                if action == .switchProject {
-                    Text(currentProject == nil && projects.isEmpty
-                         ? "Add another project in Settings first."
-                         : "The current session ends when the new project starts.").font(.footnote)
+                if action == .prepend {
+                    prependFields
                 } else {
-                    Text("Choose a past or future time. Gaps between sessions are not billed.").font(.footnote)
+                    DatePicker("Time", selection: $time, displayedComponents: [.hourAndMinute])
+                        .environment(\.timeZone, TimeZone(identifier: store.snapshot.timezone) ?? .current)
+                    Toggle("Next day", isOn: $nextDay)
+                    if action == .switchProject {
+                        Text(currentProject == nil && projects.isEmpty
+                             ? "Add another project in Settings first."
+                             : "The current session ends when the new project starts.").font(.footnote)
+                    } else {
+                        Text("Choose a past or future time. Gaps between sessions are not billed.").font(.footnote)
+                    }
                 }
-                if let error = store.error { Text(error).foregroundStyle(.red) }
+                if let error = saveError ?? store.error { Text(error).foregroundStyle(.red) }
             }
             .navigationTitle(action.rawValue)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel", systemImage: "xmark") { dismiss() } }
                 ToolbarItem(placement: .editorConfirmation) {
-                    Button("Save", systemImage: "checkmark") {
-                        let parts = Clock.calendar(timezone: store.snapshot.timezone).dateComponents([.hour, .minute], from: time)
-                        let minute = parts.hour! * 60 + parts.minute! + (nextDay ? 1440 : 0)
-                        if store.quickAction(checkOut: action == .checkOut, minute: minute, projectId: projectId, useSelectedProject: true) { dismiss() }
-                    }
-                    .disabled(action == .switchProject && (projectId == currentProject || entry.checkOut != nil || entry.checkIn == nil))
-                    .accessibilityIdentifier("saveSessionAction")
+                    Button("Save", systemImage: "checkmark", action: save)
+                        .disabled(!canSave)
+                        .accessibilityIdentifier("saveSessionAction")
                 }
             }
             .onAppear {
@@ -69,6 +121,9 @@ struct SessionActionSheet: View {
                 case .checkIn: projectId = store.snapshot.projectCatalog?.defaultProjectId
                 case .checkOut: projectId = currentProject
                 case .switchProject: projectId = projects.first?.id
+                case .prepend:
+                    let firstProject = entry.sessions != nil ? entry.sessions?.first?.projectId : entry.defaultProjectId
+                    projectId = projects.first { $0.id != firstProject }?.id
                 }
                 store.error = nil
             }

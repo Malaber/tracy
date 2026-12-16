@@ -174,6 +174,21 @@ export function sessionAction(entry, action, minute, projectId) {
   return sessions;
 }
 
+export function prependSession(entry, minutes, projectId) {
+  const sessions = editableSessions(entry);
+  const end = sessions[0]?.start;
+  if (end == null) throw new Error("Check in before prepending time.");
+  if (!Number.isInteger(minutes) || minutes < 1) throw new Error("Enter a positive number of whole minutes.");
+  if (minutes > end) throw new Error("The new session cannot start before midnight on this workday.");
+  sessions.unshift({ start: end - minutes, end, project_id: projectId, break_minutes: null });
+  calculateSessions(sessions);
+  return sessions;
+}
+
+function sessionClock(minute) {
+  return minute == null ? "" : `${String(Math.floor(minute % 1440 / 60)).padStart(2, "0")}:${String(minute % 60).padStart(2, "0")}`;
+}
+
 export function dayProgress(minutes) {
   const fraction = Math.max(0, Math.min(1, (minutes ?? 0) / 480));
   return { percent: fraction * 100, color: `hsl(${35 + 105 * fraction} 75% 45%)` };
@@ -880,15 +895,19 @@ async function undoEntry() {
 }
 
 async function timeAction(action, minute = parseClock(serverNow().clock), projectId = undefined) {
-  if (!await flushAutoSave()) return;
+  if (!await flushAutoSave()) {
+    byId("sessionActionError").textContent = byId("formError").textContent || "Save the current changes first.";
+    return;
+  }
   showFormError();
   try {
     const draft = collectDraft();
     const entry = { ...state.entry, ...draft };
     const selected = projectId !== undefined ? projectId
       : action === "check-out" ? currentProject(entry) : state.projects.default_project_id;
-    const switching = action !== "check-out" && entry.check_in && !entry.check_out;
-    const sessions = sessionAction(entry, action, minute, selected);
+    const switching = action === "switch" || (action === "check-in" && entry.check_in && !entry.check_out);
+    const sessions = action === "prepend" ? prependSession(entry, minute, selected)
+      : sessionAction(entry, action, minute, selected);
     const date = state.currentDate;
     const previous = structuredClone(state.entry);
     const saved = await api(`/entries/${date}`, {
@@ -899,7 +918,8 @@ async function timeAction(action, minute = parseClock(serverNow().clock), projec
     renderEntry(saved);
     updateUndoButton();
     byId("sessionActionDialog").close();
-    showToast(switching ? "Project switched." : action === "check-in" ? "Checked in." : "Checked out.");
+    showToast(switching ? "Project switched." : action === "prepend" ? "Earlier session added."
+      : action === "check-in" ? "Checked in." : "Checked out.");
     await loadWeekSummary();
   } catch (error) {
     showFormError(error.message);
@@ -915,7 +935,23 @@ function setCheckoutMenu(open) {
   if (open) {
     const active = Boolean(byId("checkIn").value && !byId("checkOut").value);
     byId("switchProject").hidden = !active;
+    byId("prependTime").hidden = !byId("checkIn").value;
     menu.querySelector("button:not([hidden])").focus();
+  }
+}
+
+function updatePrependPreview() {
+  const minutes = byId("prependMinutes").valueAsNumber;
+  const preview = byId("prependPreview");
+  const confirm = byId("confirmSessionAction");
+  try {
+    const [first] = prependSession(collectDraft(), minutes, Number(byId("sessionActionProject").value) || null);
+    const label = minute => sessionClock(minute) + (minute >= 1440 ? " (+1 day)" : "");
+    preview.textContent = `${label(first.start)} – ${label(first.end)}${minutes > 360 ? " · 30 min automatic break" : ""}`;
+    confirm.disabled = false;
+  } catch (error) {
+    preview.textContent = error.message;
+    confirm.disabled = true;
   }
 }
 
@@ -924,13 +960,22 @@ function openSessionAction(action) {
   const entry = collectDraft();
   const current = currentProject(entry);
   const switching = action === "switch";
+  const prepending = action === "prepend";
+  const firstProject = entry.sessions != null ? entry.sessions[0]?.project_id : entry.default_project_id;
   const dialog = byId("sessionActionDialog");
   dialog.dataset.action = action;
-  byId("sessionActionHeading").textContent = switching ? "Switch project" : action === "check-in" ? "Check in" : "Check out";
+  const titles = { "check-in": "Check in", "check-out": "Check out", switch: "Switch project", prepend: "Prepend time" };
+  byId("sessionActionHeading").textContent = titles[action];
+  byId("sessionTimeFields").hidden = prepending;
+  byId("sessionActionTime").disabled = prepending;
+  byId("prependFields").hidden = !prepending;
+  byId("prependMinutes").disabled = !prepending;
   byId("sessionActionTime").value = serverNow().clock;
   byId("sessionActionNextDay").checked = Boolean(entry.sessions?.at(-1)?.start >= 1440);
   const select = byId("sessionActionProject");
-  renderProjectOptions(select, switching ? otherProject(current) : action === "check-out" ? current : state.projects.default_project_id);
+  const selected = prepending ? otherProject(firstProject) : switching ? otherProject(current)
+    : action === "check-out" ? current : state.projects.default_project_id;
+  renderProjectOptions(select, selected);
   if (switching) select.querySelector(`option[value="${current ?? ""}"]`)?.remove();
   byId("sessionActionHelp").textContent = switching || (action === "check-in" && entry.check_in && !entry.check_out)
     ? "Checking in to another project ends the current session at the same time." : "";
@@ -938,6 +983,12 @@ function openSessionAction(action) {
   byId("confirmSessionAction").disabled = !select.options.length;
   if (!select.options.length) byId("sessionActionHelp").textContent = "Add another project in Manage projects first.";
   byId("sessionActionError").textContent = "";
+  if (prepending) {
+    byId("sessionActionHelp").textContent = "Add a session ending at the first check-in. Existing sessions keep their times.";
+    byId("prependMinutes").value = "30";
+    byId("confirmSessionAction").textContent = "Prepend time";
+    updatePrependPreview();
+  }
   dialog.showModal();
 }
 
@@ -963,9 +1014,8 @@ function appendSessionRow(session, index) {
   row.className = "session-row";
   row.innerHTML = `<strong>Session ${index + 1}</strong><label>Project<select></select></label><label>Check-in<input class="session-start" type="time" required></label><label class="session-checkbox"><input class="session-start-next" type="checkbox"> Starts next day</label><label>Check-out<input class="session-end" type="time"></label><label class="session-checkbox"><input class="session-end-next" type="checkbox"> Ends next day</label><label>Break minutes<input class="session-break" type="number" min="0" max="1440" placeholder="Automatic after 6 hours"></label><button type="button" class="text-button">Remove session</button><p class="session-result"></p>`;
   renderProjectOptions(row.querySelector("select"), session.project_id);
-  const clock = value => value == null ? "" : `${String(Math.floor(value % 1440 / 60)).padStart(2,"0")}:${String(value % 60).padStart(2,"0")}`;
-  row.querySelector(".session-start").value = clock(session.start);
-  row.querySelector(".session-end").value = clock(session.end);
+  row.querySelector(".session-start").value = sessionClock(session.start);
+  row.querySelector(".session-end").value = sessionClock(session.end);
   row.querySelector(".session-start-next").checked = session.start >= 1440;
   row.querySelector(".session-end-next").checked = session.end != null && session.end >= 1440;
   row.querySelector(".session-break").value = session.break_minutes ?? "";
@@ -1300,6 +1350,8 @@ async function initialize() {
   byId("checkOutOptions").onclick = () => setCheckoutMenu(byId("checkoutMenu").hidden);
   byId("switchProject").onclick = () => openSessionAction("switch");
   byId("checkoutAtTime").onclick = () => openSessionAction("check-out");
+  byId("prependTime").onclick = () => openSessionAction("prepend");
+  byId("prependMinutes").oninput = updatePrependPreview;
   const checkoutActions = byId("checkoutActions");
   document.addEventListener("click", event => {
     if (!checkoutActions.contains(event.target)) setCheckoutMenu(false);
@@ -1316,9 +1368,10 @@ async function initialize() {
   byId("closeSessionAction").onclick = () => byId("sessionActionDialog").close();
   byId("sessionActionForm").onsubmit = event => {
     event.preventDefault();
-    timeAction(byId("sessionActionDialog").dataset.action,
-      parseClock(byId("sessionActionTime").value) + (byId("sessionActionNextDay").checked ? 1440 : 0),
-      Number(byId("sessionActionProject").value) || null);
+    const action = byId("sessionActionDialog").dataset.action;
+    const minutes = action === "prepend" ? byId("prependMinutes").valueAsNumber
+      : parseClock(byId("sessionActionTime").value) + (byId("sessionActionNextDay").checked ? 1440 : 0);
+    timeAction(action, minutes, Number(byId("sessionActionProject").value) || null);
   };
   state.currentDate = serverNow().date;
   byId("federalState").innerHTML = Object.entries(state.meta.federal_states)

@@ -653,6 +653,29 @@ final class TracyUITests: XCTestCase {
     }
 
     @MainActor
+    func testPrependBeforeRunningProject() {
+        let app = XCUIApplication()
+        app.launchArguments = testArguments + ["--ui-projects"]
+        app.launchEnvironment["TRACY_UI_JOURNAL"] = UUID().uuidString
+        app.launch()
+        let options = app.buttons["sessionActionOptions"]
+        XCTAssertTrue(reveal(options, in: app))
+        options.tap()
+        let prepend = app.buttons["Prepend time"]
+        XCTAssertTrue(prepend.waitForExistence(timeout: 5))
+        prepend.tap()
+        let preview = app.staticTexts["prependPreview"]
+        XCTAssertTrue(preview.waitForExistence(timeout: 5))
+        XCTAssertEqual(preview.label, "08:00 – 08:30")
+        XCTAssertTrue(app.buttons["sessionProject"].label.contains("Project Y"))
+        app.buttons["saveSessionAction"].tap()
+        XCTAssertTrue(preview.waitForNonExistence(timeout: 10))
+        XCTAssertEqual(app.buttons["quickAction"].label, "Check out now")
+        XCTAssertTrue(reveal(app.staticTexts["Project Y"].firstMatch, in: app))
+        XCTAssertTrue(reveal(app.staticTexts["Project X"].firstMatch, in: app))
+    }
+
+    @MainActor
     func testAddProjectSessionFromEntryEditor() {
         let app = XCUIApplication()
         app.launchArguments = testArguments + ["--ui-projects", "--ui-closed-sessions"]

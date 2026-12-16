@@ -128,6 +128,60 @@ async function main() {
     await page.screenshot({ path: path.join(artifactDir, "statistics-polish.png"), fullPage: true });
     await page.locator('.primary-nav [data-view="tracker"]').click();
 
+    log("Prepending a session and switching the running project");
+    const secondCatalog = await page.request.post(new URL("/api/v1/projects", baseUrl).toString(),
+      { data: { name: "Design" } });
+    assert(secondCatalog.ok());
+    const designID = (await secondCatalog.json()).projects.find(project => project.name === "Design").id;
+    await page.reload();
+    await page.waitForFunction(() => document.querySelector("#checkIn")?.value === "08:23");
+    const saveSessions = async (trigger) => {
+      const response = page.waitForResponse(item =>
+        item.request().method() === "PUT" && /\/api\/v1\/entries\//.test(item.url()));
+      await trigger();
+      const result = await response;
+      assert(result.ok(), await result.text());
+      await page.locator("#sessionActionDialog").waitFor({ state: "hidden" });
+      await page.waitForFunction(() => !document.querySelector("#saveEntry").disabled);
+      return result.json();
+    };
+    const active = await saveSessions(() => page.locator("#checkOut").fill(""));
+    assert.equal(active.status, "in_progress");
+    await page.setViewportSize({ width: 375, height: 812 });
+    await page.locator("#checkOutOptions").click();
+    assert.equal(await page.locator("#sessionActionDialog").isVisible(), false);
+    await page.locator("#switchProject").waitFor({ state: "visible" });
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
+      "Tracker must fit a narrow viewport with the checkout menu open");
+    const menuBox = await page.locator("#checkoutMenu").boundingBox();
+    assert(menuBox.x >= 0 && menuBox.x + menuBox.width <= 375);
+    await page.screenshot({ path: path.join(artifactDir, "checkout-menu.png") });
+    await page.keyboard.press("Escape");
+    assert.equal(await page.locator("#checkoutMenu").isVisible(), false);
+    await page.locator("#checkOutOptions").click();
+    await page.locator("#prependTime").click();
+    assert.equal(await page.locator("#sessionActionProject").inputValue(), String(designID));
+    assert.equal(await page.locator("#prependPreview").textContent(), "07:53 – 08:23");
+    await page.screenshot({ path: path.join(artifactDir, "prepend-time.png") });
+    const prepended = await saveSessions(() => page.locator("#confirmSessionAction").click());
+    assert.equal(prepended.status, "in_progress");
+    assert.deepEqual(prepended.sessions[0], { project_id: designID, start: 473, end: 503, break_minutes: null });
+    assert.deepEqual(prepended.sessions[1], active.sessions[0]);
+    await page.setViewportSize({ width: 1280, height: 960 });
+    await page.locator("#checkOutOptions").click();
+    await page.locator("#switchProject").click();
+    assert.equal(await page.locator("#sessionActionProject").inputValue(), String(designID));
+    await page.locator("#sessionActionTime").fill("13:15");
+    const switched = await saveSessions(() => page.locator("#confirmSessionAction").click());
+    assert.equal(switched.status, "in_progress");
+    assert.equal(switched.sessions[1].project_id, projectID);
+    assert.equal(switched.sessions[1].end, 795);
+    assert.deepEqual(switched.sessions[2], { project_id: designID, start: 795, end: null, break_minutes: null });
+    const undone = await saveSessions(() => page.locator("#undoEntry").click());
+    assert.deepEqual(undone.sessions, prepended.sessions);
+    await page.locator("#projectTimeBreakdown summary").click();
+    await page.locator("#projectTimeList").filter({ hasText: "Design" }).waitFor();
+
     log("Marking and removing a vacation date range");
     const trackedDate = await page.locator("#workDate").inputValue();
     const followingDate = new Date(`${trackedDate}T00:00:00Z`);

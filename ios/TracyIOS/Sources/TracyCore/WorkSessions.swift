@@ -126,6 +126,17 @@ extension EntryPayload {
         return try replacingSessions(items)
     }
 
+    public func prependingSession(minutes: Int, projectId: Int?) throws -> Self {
+        var items = try editableSessions()
+        guard let first = items.first else { throw TracyError.server("Check in before prepending time.") }
+        guard minutes > 0 else { throw TracyError.server("Enter a positive number of whole minutes.") }
+        guard minutes <= first.start else {
+            throw TracyError.server("The new session cannot start before midnight on this workday.")
+        }
+        items.insert(WorkSession(projectId: projectId, start: first.start - minutes, end: first.start), at: 0)
+        return try replacingSessions(items)
+    }
+
     private func replacingSessions(_ items: [WorkSession]) throws -> Self {
         var result = self
         result.sessions = items

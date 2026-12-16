@@ -7,6 +7,7 @@ import {
   calculateDraft,
   calculateSessions,
   projectTimeBreakdown,
+  prependSession,
   sessionAction,
   projectEntry,
   projectStatistics,
@@ -349,6 +350,27 @@ test("switch and check-in close the previous project at the same minute without 
 });
 
 
+test("prepend inserts time before the day without shifting any later project", () => {
+  const entry = { check_in: "08:21", default_project_id: 1, breaks: [] };
+  const sessions = prependSession(entry, 30, 2);
+  assert.deepEqual(sessions, [
+    { start: 471, end: 501, project_id: 2, break_minutes: null },
+    { start: 501, end: null, project_id: 1, break_minutes: null },
+  ]);
+  const switched = sessionAction({ sessions }, "switch", 601, 3);
+  const earlier = prependSession({ sessions: switched }, 15, 1);
+  assert.deepEqual(earlier.slice(1), switched);
+  assert.equal(earlier[0].start, 456);
+  assert.equal(earlier[0].end, 471);
+  assert.equal(calculateSessions(earlier, 15, 621).exact, 165);
+  assert.throws(() => prependSession(entry, 502, 2), /midnight/);
+  assert.throws(() => prependSession(entry, -5, 2), /positive/);
+  assert.throws(() => prependSession(entry, 1.5, 2), /whole/);
+  assert.throws(() => prependSession({ sessions: [] }, 10, 2), /Check in/);
+  assert.throws(() => prependSession({ sessions: Array.from({ length: 50 }, (_, i) =>
+    ({ start: i + 10, end: i + 11 })) }, 10, 2), /50 sessions/);
+});
+
 test("web autosaves valid day edits and undo restores the previous saved entry", async () => {
   const { JSDOM } = await import("jsdom");
   const dom = new JSDOM(await fs.readFile(new URL("../templates/index.html", import.meta.url), "utf8"), { url: "https://tracy.example" });
@@ -535,6 +557,24 @@ test("session UI saves chosen project and time, renders editable sessions, and k
     assert.equal(writes,9);
     assert.equal(el("saveEntry").disabled,false);
     assert.deepEqual(entry.sessions.at(-1),{project_id:2,start:1215,end:1245,break_minutes:null});
+
+    el("checkOutOptions").click();
+    assert.equal(el("switchProject").hidden, true);
+    el("prependTime").click();
+    assert.equal(el("prependMinutes").value, "30");
+    assert.equal(el("sessionActionProject").value, "2");
+    assert.equal(el("prependPreview").textContent, "07:15 – 07:45");
+    el("prependMinutes").value = "999";
+    el("prependMinutes").dispatchEvent(new dom.window.Event("input"));
+    assert.equal(el("confirmSessionAction").disabled, true);
+    el("prependMinutes").value = "20";
+    el("prependMinutes").dispatchEvent(new dom.window.Event("input"));
+    assert.equal(el("confirmSessionAction").disabled, false);
+    el("sessionActionForm").dispatchEvent(new dom.window.Event("submit", { cancelable: true }));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(entry.sessions[0], { project_id: 2, start: 445, end: 465, break_minutes: null });
+    assert.equal(el("checkIn").value, "07:25");
+    assert.equal(el("checkOut").value, "20:45");
   } finally {
     for(const [key,value] of Object.entries(originals)) { if(value===undefined) delete globalThis[key]; else globalThis[key]=value; }
     dom.window.close();

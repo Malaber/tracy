@@ -340,6 +340,7 @@ struct TodayView: View {
                     Menu {
                         Button("Switch project", systemImage: "arrow.triangle.swap") { sessionAction = .switchProject }
                         Button("Check out at a different time", systemImage: "clock") { sessionAction = .checkOut }
+                        Button("Prepend time", systemImage: "clock.arrow.circlepath") { sessionAction = .prepend }
                     } label: { actionChevron }
                     .menuStyle(.button)
                     .menuIndicator(.hidden)

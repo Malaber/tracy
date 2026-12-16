@@ -146,7 +146,7 @@ main { width: min(1180px, calc(100% - 44px)); margin: 0 auto; padding: 49px 0 96
 
 .tracker-layout { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(300px, .78fr); gap: 23px; align-items: start; }
 .card { border: 1px solid rgba(220, 225, 234, .95); border-radius: 22px; background: var(--surface); box-shadow: var(--shadow); }
-.entry-card { padding: clamp(20px, 3vw, 31px); }
+.entry-card { min-width: 0; padding: clamp(20px, 3vw, 31px); }
 .date-toolbar { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; gap: 10px; align-items: center; }
 .date-nav-group { display: flex; gap: 5px; }
 .week-jump-button { font-size: 13px; font-weight: 760; letter-spacing: -.08em; }
@@ -432,9 +432,9 @@ td strong { font-weight: 760; }
   .date-title { min-width: 0; padding: 0 2px; }
   .date-title strong { font-size: 16px; }
   .date-toolbar #goToToday { grid-column: 1 / -1; justify-self: end; min-height: 34px; margin-top: 3px; }
-  .time-fields { grid-template-columns: 1fr 1fr; gap: 10px; }
+  .time-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
   .time-arrow { display: none; }
-  .time-field input { min-height: 54px; font-size: 20px; }
+  .time-field input { min-width: 0; min-height: 54px; padding-inline: 8px; font-size: 18px; }
   .break-row { grid-template-columns: 1fr 34px; }
   .break-row > select { grid-column: 1; }
   .break-row > div { grid-column: 1; }
@@ -524,9 +524,12 @@ td strong { font-weight: 760; }
 }
 .checkout-menu button:hover, .checkout-menu button:focus-visible { background: var(--blue-pale); color: var(--blue-dark); }
 #sessionActionHelp:empty, #sessionActionError:empty { display: none; }
-@media (max-width: 380px) {
-  .field-label-row { flex-wrap: wrap; }
-  .time-actions { margin-left: auto; }
+.session-action-fields:not([hidden]) { display: grid; gap: 10px; }
+#prependPreview { font-size: 14px; color: var(--navy); font-variant-numeric: tabular-nums; }
+@media (max-width: 360px) {
+  .field-label-row { flex-direction: column; align-items: flex-start; }
+  .time-actions { align-self: flex-end; }
+  .time-field input { padding-inline: 5px; font-size: 16px; }
 }
 .session-row { display:grid; grid-template-columns:1fr 1fr; gap:12px; padding:18px 0; border-bottom:1px solid var(--line); }
 .session-row label { display:grid; gap:6px; }
