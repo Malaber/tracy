@@ -29,7 +29,7 @@ Validation: run `.codex/setup.sh`, then the shared Invoke checks that cover Java
 
 - [x] Show checkout actions in a menu on web and iOS. Switch at one shared boundary when checking into a different project, preserving the previous project and breaks.
 - [x] Prepend a completed session before the day's first check-in. Default to 30 minutes, preview the interval, and keep the running session open.
-- [ ] Verify desktop undo with the real API, including actions that convert a single time range to timed sessions.
+- [x] Verify desktop undo with the real API, including actions that convert a single time range to timed sessions.
 - [ ] Diagnose [the scheduled Dependabot sync failure](https://github.com/Malaber/tracy/actions/runs/49220179446) and prevent the workflow from trying to rewrite itself.
 
 Cover session boundaries, invalid durations, project selection, revision conflicts, and offline persistence. Run Tracy's web, browser and native checks with Xcode 27.1. Open a PR containing both batches, verify its head and monitor all expected checks on standard runners. Leave merging to the maintainer.
@@ -37,3 +37,5 @@ Cover session boundaries, invalid durations, project selection, revision conflic
 The follow-up setup succeeded. Project switching passed 18 JavaScript tests, 33 Swift package tests and three focused iPhone UI tests for the menu, project selection, and resuming work.
 
 Prepending passed 19 JavaScript tests and 34 Swift tests, including the 07:51–08:21 example, invalid intervals and persistence after an offline restart. Three iPhone UI tests covered prepend, switching and adding a session. The Chromium flow exercised these actions against the API on a temporary database.
+
+Undo now restores a complete snapshot only against the matching revision. The API rejects incomplete or stale restores and stale deletions. The Python checks passed with 107 tests, the 19 JavaScript tests passed, and Chromium verified a round trip from a time range to sessions and back.

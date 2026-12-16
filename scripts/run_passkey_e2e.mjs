@@ -98,6 +98,25 @@ async function main() {
     const projectID = catalog.projects.find(project => project.name === "Client project").id;
     await page.reload();
     await page.waitForFunction(() => document.querySelector("#checkIn")?.value === "08:00");
+    const saveSessions = async (trigger) => {
+      const response = page.waitForResponse(item =>
+        item.request().method() === "PUT" && /\/api\/v1\/entries\//.test(item.url()));
+      await trigger();
+      const result = await response;
+      assert(result.ok(), await result.text());
+      await page.locator("#sessionActionDialog").waitFor({ state: "hidden" });
+      await page.waitForFunction(() => !document.querySelector("#saveEntry").disabled && !document.querySelector(".entry-card").inert);
+      return result.json();
+    };
+    await page.locator("#checkOutOptions").click();
+    await page.locator("#prependTime").click();
+    const converted = await saveSessions(() => page.locator("#confirmSessionAction").click());
+    assert.equal(converted.sessions.length, 2);
+    const original = await saveSessions(() => page.locator("#undoEntry").click());
+    assert.equal(original.sessions, undefined);
+    assert.equal(original.check_in, "08:00");
+    assert.equal(original.check_out, "09:00");
+    assert.equal(original.notes, "Passkey e2e entry");
     await page.locator("#checkOutOptions").click();
     assert.equal(await page.locator("#sessionActionDialog").isVisible(), false);
     await page.locator("#checkoutAtTime").click();
@@ -135,16 +154,6 @@ async function main() {
     const designID = (await secondCatalog.json()).projects.find(project => project.name === "Design").id;
     await page.reload();
     await page.waitForFunction(() => document.querySelector("#checkIn")?.value === "08:23");
-    const saveSessions = async (trigger) => {
-      const response = page.waitForResponse(item =>
-        item.request().method() === "PUT" && /\/api\/v1\/entries\//.test(item.url()));
-      await trigger();
-      const result = await response;
-      assert(result.ok(), await result.text());
-      await page.locator("#sessionActionDialog").waitFor({ state: "hidden" });
-      await page.waitForFunction(() => !document.querySelector("#saveEntry").disabled);
-      return result.json();
-    };
     const active = await saveSessions(() => page.locator("#checkOut").fill(""));
     assert.equal(active.status, "in_progress");
     await page.setViewportSize({ width: 375, height: 812 });

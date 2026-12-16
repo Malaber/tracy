@@ -522,6 +522,7 @@ async def upsert_entry(
     user: User = Depends(get_current_user),
     if_match: str | None = Header(default=None),
     idempotency_key: UUID | None = Header(default=None),
+    restore_snapshot: bool = False,
 ) -> dict:
     entry = await _entry_for_date(db, user.id, work_date)
     preferences = await _preferences(db, user.id)
@@ -542,7 +543,13 @@ async def upsert_entry(
             user_id=user.id, work_date=work_date, default_project_id=preferences.default_project_id
         )
         db.add(entry)
-    if entry.sessions is not None and payload.sessions is None:
+    # Undo can intentionally return a converted day to its original format. Require
+    # a revision and an explicit sessions field so older clients cannot erase it.
+    if restore_snapshot and (
+        if_match is None or not WorkEntryPayload.model_fields.keys() <= payload.model_fields_set
+    ):
+        raise HTTPException(409, "Restoring a day requires its revision and a complete snapshot.")
+    if entry.sessions is not None and payload.sessions is None and not restore_snapshot:
         raise HTTPException(
             409, "This day uses project sessions. Update your app before editing it."
         )
@@ -580,7 +587,8 @@ async def upsert_entry(
             ):
                 normalized["automatic"] = previous.automatic
         entry.breaks.append(BreakEntry(position=position, **normalized))
-    _add_default_break(entry, was_complete=was_complete)
+    if not restore_snapshot:
+        _add_default_break(entry, was_complete=was_complete)
     _validate_project_total(entry, preferences.rounding_minutes)
     try:
         await db.commit()
@@ -605,11 +613,20 @@ async def delete_entry(
     work_date: date,
     db: AsyncSession = Depends(get_db),
     user: User = Depends(get_current_user),
+    if_match: str | None = Header(default=None),
 ) -> Response:
     entry = await _entry_for_date(db, user.id, work_date)
+    if if_match is not None and if_match != (entry.revision if entry else "missing"):
+        raise HTTPException(409, "This day changed on another device. Refresh before clearing it.")
     if entry is not None:
         await db.delete(entry)
-    await db.commit()
+    try:
+        await db.commit()
+    except StaleDataError as exc:
+        await db.rollback()
+        raise HTTPException(
+            409, "This day changed on another device. Refresh before clearing it."
+        ) from exc
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
