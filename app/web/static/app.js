@@ -535,6 +535,7 @@ function collectDraft() {
 }
 
 function updateLiveSummary() {
+  byId("addTimedSession").hidden = true;
   try {
     let draft = collectDraft();
     if (draft.check_in && draft.check_out && parseClock(draft.check_out) + (draft.check_out_next_day ? 1440 : 0) - parseClock(draft.check_in) <= 360) {
@@ -561,8 +562,7 @@ function updateLiveSummary() {
       rounding: state.preferences.rounding_minutes,
     }));
     const now = serverNow();
-    const currentMinute = state.currentDate === now.date ? parseClock(now.clock)
-      : shiftDate(state.currentDate, 1) === now.date ? parseClock(now.clock) + 1440 : null;
+    const currentMinute = projection ? parseClock(now.clock) : null;
     renderProjectTimeBreakdown(draft, calculated.billable, currentMinute);
     if (draft.sessions != null) {
       [...byId("sessionList").children].forEach((row, index) => {
@@ -592,6 +592,7 @@ function updateLiveSummary() {
     const project = state.projects.projects.find(item => item.id === draft.default_project_id);
     byId("bookingSummary").textContent = `${formatDuration(booked)} explicitly booked · ${formatDuration(remaining)} ${project ? "to " + project.name : "unassigned"}`;
     if (calculated.billable != null && draft.check_out && booked > calculated.billable) throw new Error("Project bookings exceed this day's billable time.");
+    byId("addTimedSession").hidden = !(draft.sessions == null && draft.check_in && draft.check_out && !draft.project_allocations.length);
     state.formValid = true;
     showFormError();
   } catch (error) {
@@ -1429,6 +1430,12 @@ async function initialize() {
   byId("workDate").addEventListener("change", (event) => changeDate(event.target.value));
   byId("addBreak").addEventListener("click", () => addBreakRow());
   byId("addSession").addEventListener("click", addSession);
+  byId("addTimedSession").onclick = () => {
+    const draft = collectDraft();
+    const minute = parseClock(draft.check_out) + (draft.check_out_next_day ? 1440 : 0);
+    const project = otherProject(draft.default_project_id) ?? draft.default_project_id;
+    timeAction("check-in", minute, project);
+  };
   ["checkIn", "checkOut", "nextDayCheckout"].forEach((id) => byId(id).addEventListener("input", () => {
     const rows = [...byId("sessionList").children];
     if (rows.length) {

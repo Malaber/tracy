@@ -2,16 +2,14 @@
 
 Scope: improve project visibility and editing for a selected workday in Tracy.
 
-Reported failures: none. At intake, neither the web nor iOS editor offered a way to append a timed project session.
+At intake, neither the web nor iOS editor offered a way to append a timed project session.
 
 - [x] Show the selected day's billable time by project in an expandable overview, including timed sessions and manual project bookings.
 - [x] Add previous-week and next-week navigation to the web day picker, and position “Go to today” with the date controls.
 - [x] Add an “Add session” action to the web and iOS timed-session editors.
 - [x] Autosave valid web day edits and provide an undo action that restores the previous saved version.
 
-Regression coverage: focused JavaScript/browser tests for project totals, weekly navigation, adding sessions, autosave, and undo; native UI coverage for adding a session on iOS.
-
-Validation: run `.codex/setup.sh`, then the shared Invoke checks that cover JavaScript and iOS UI behavior. Inspect the final diff and keep this batch on its feature branch. No release or deployment is in scope.
+Cover project totals, weekly navigation, adding sessions, autosave and undo in JavaScript and browser tests. Exercise the native editor on iOS.
 
 ## Evidence
 
@@ -21,15 +19,14 @@ Validation: run `.codex/setup.sh`, then the shared Invoke checks that cover Java
 - Week-jump navigation passed `.venv/bin/inv check-js` (16 tests).
 - Web session editing passed `.venv/bin/inv check-js`; the iOS editor passed `.venv/bin/inv check-ios-ui --only TracyUITests/TracyUITests/testAddProjectSessionFromEntryEditor`.
 - Autosave and undo passed `.venv/bin/inv check-js` (17 tests), including restoring a saved version and discarding a pending edit.
-- `.codex/setup.sh` could not reach PyPI for an editable-install build dependency; the preinstalled Invoke and JavaScript dependencies still allowed both focused checks to run.
-- `.codex/setup.sh --ios` passed; `.venv/bin/inv check-ios-package` passed (32 tests).
-- Initial validation completed locally.
+- `.codex/setup.sh --ios` and `.venv/bin/inv check-ios-package` passed (32 tests).
 
 ## Follow-up for the pull request
 
 - [x] Show checkout actions in a menu on web and iOS. Switch at one shared boundary when checking into a different project, preserving the previous project and breaks.
 - [x] Prepend a completed session before the day's first check-in. Default to 30 minutes, preview the interval, and keep the running session open.
 - [x] Verify desktop undo with the real API, including actions that convert a single time range to timed sessions.
+- [x] Support “Add session” after a manually entered time range on web and iOS. Preserve existing project allocations by keeping allocated ranges in the manual editor.
 - [ ] Diagnose [the scheduled Dependabot sync failure](https://github.com/Malaber/tracy/actions/runs/49220179446) and prevent the workflow from trying to rewrite itself.
 
 Cover session boundaries, invalid durations, project selection, revision conflicts, and offline persistence. Run Tracy's web, browser and native checks with Xcode 27.1. Open a PR containing both batches, verify its head and monitor all expected checks on standard runners. Leave merging to the maintainer.
@@ -39,3 +36,5 @@ The follow-up setup succeeded. Project switching passed 18 JavaScript tests, 33 
 Prepending passed 19 JavaScript tests and 34 Swift tests, including the 07:51–08:21 example, invalid intervals and persistence after an offline restart. Three iPhone UI tests covered prepend, switching and adding a session. The Chromium flow exercised these actions against the API on a temporary database.
 
 Undo now restores a complete snapshot only against the matching revision. The API rejects incomplete or stale restores and stale deletions. The Python checks passed with 107 tests, the 19 JavaScript tests passed, and Chromium verified a round trip from a time range to sessions and back.
+
+Both iPhone editor tests passed for adding another project after a completed session or a manual range. The Chromium test now waits for the editor to become interactive after checkout. It verified that appending a session preserves the first range and that Undo restores the original entry.

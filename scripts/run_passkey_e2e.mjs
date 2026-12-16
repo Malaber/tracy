@@ -79,25 +79,6 @@ async function main() {
 
     assert.equal(await page.locator('meta[name="apple-itunes-app"]').getAttribute("content"), "app-id=6817695924");
 
-    log("Saving protected tracker data");
-    await page.locator("#checkIn").fill("08:00");
-    await page.locator("#checkOut").fill("09:00");
-    await page.locator("#notes").fill("Passkey e2e entry");
-    const saveResponse = page.waitForResponse((response) =>
-      response.request().method() === "PUT" && /\/api\/v1\/entries\//.test(response.url())
-    );
-    await page.locator("#saveEntry").click();
-    const saved = await saveResponse;
-    assert(saved.ok(), `Protected tracker save failed: ${saved.status()} ${await saved.text()}`);
-
-    log("Correcting checkout and editing session boundaries");
-    const catalogResponse = await page.request.post(new URL("/api/v1/projects", baseUrl).toString(),
-      { data: { name: "Client project" } });
-    assert(catalogResponse.ok());
-    const catalog = await catalogResponse.json();
-    const projectID = catalog.projects.find(project => project.name === "Client project").id;
-    await page.reload();
-    await page.waitForFunction(() => document.querySelector("#checkIn")?.value === "08:00");
     const saveSessions = async (trigger) => {
       const response = page.waitForResponse(item =>
         item.request().method() === "PUT" && /\/api\/v1\/entries\//.test(item.url()));
@@ -108,6 +89,24 @@ async function main() {
       await page.waitForFunction(() => !document.querySelector("#saveEntry").disabled && !document.querySelector(".entry-card").inert);
       return result.json();
     };
+
+    log("Saving protected tracker data");
+    const firstSave = await saveSessions(async () => {
+      await page.locator("#checkIn").fill("08:00");
+      await page.locator("#checkOut").fill("09:00");
+      await page.locator("#notes").fill("Passkey e2e entry");
+      await page.locator("#saveEntry").click();
+    });
+    assert.equal(firstSave.notes, "Passkey e2e entry");
+
+    log("Correcting checkout and editing session boundaries");
+    const catalogResponse = await page.request.post(new URL("/api/v1/projects", baseUrl).toString(),
+      { data: { name: "Client project" } });
+    assert(catalogResponse.ok());
+    const catalog = await catalogResponse.json();
+    const projectID = catalog.projects.find(project => project.name === "Client project").id;
+    await page.reload();
+    await page.waitForFunction(() => document.querySelector("#checkIn")?.value === "08:00");
     await page.locator("#checkOutOptions").click();
     await page.locator("#prependTime").click();
     const converted = await saveSessions(() => page.locator("#confirmSessionAction").click());
@@ -117,28 +116,26 @@ async function main() {
     assert.equal(original.check_in, "08:00");
     assert.equal(original.check_out, "09:00");
     assert.equal(original.notes, "Passkey e2e entry");
+    const appended = await saveSessions(() => page.locator("#addTimedSession").click());
+    assert.equal(appended.sessions.length, 2);
+    assert.equal(appended.sessions[0].end, 540);
+    assert.deepEqual(appended.sessions[1], { project_id: projectID, start: 540, end: null, break_minutes: null });
+    await saveSessions(() => page.locator("#undoEntry").click());
     await page.locator("#checkOutOptions").click();
     assert.equal(await page.locator("#sessionActionDialog").isVisible(), false);
     await page.locator("#checkoutAtTime").click();
     await page.locator("#sessionActionTime").fill("13:15");
     await page.locator("#sessionActionProject").selectOption(String(projectID));
-    const correctedResponse = page.waitForResponse(response =>
-      response.request().method() === "PUT" && /\/api\/v1\/entries\//.test(response.url()));
-    await page.locator("#sessionActionForm button[type=submit]").click();
-    assert((await correctedResponse).ok());
-    await page.locator("#sessionActionDialog").waitFor({ state: "hidden" });
-    await page.locator("#checkIn").fill("08:23");
-    await page.locator("#checkOut").fill("13:15");
-    const boundaryResponse = page.waitForResponse(response =>
-      response.request().method() === "PUT" && /\/api\/v1\/entries\//.test(response.url()));
-    await page.locator("#saveEntry").click();
-    const boundary = await boundaryResponse;
-    assert(boundary.ok());
-    const boundaryEntry = await boundary.json();
+    const corrected = await saveSessions(() => page.locator("#sessionActionForm button[type=submit]").click());
+    assert.equal(corrected.sessions[0].end, 795);
+    const boundaryEntry = await saveSessions(async () => {
+      await page.locator("#checkIn").fill("08:23");
+      await page.locator("#checkOut").fill("13:15");
+      await page.locator("#saveEntry").click();
+    });
     assert.equal(boundaryEntry.sessions[0].start, 503);
     assert.equal(boundaryEntry.sessions[0].end, 795);
     assert.match(await page.locator(".app-version").textContent(), /^Tracy \d/);
-    await page.waitForFunction(() => !document.querySelector("#saveEntry").disabled);
     await page.evaluate(() => window.scrollTo(0, 0));
     await page.screenshot({ path: path.join(artifactDir, "tracker-polish.png"), fullPage: true });
     await page.locator('.primary-nav [data-view="statistics"]').click();

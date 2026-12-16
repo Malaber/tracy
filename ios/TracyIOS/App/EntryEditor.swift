@@ -40,6 +40,16 @@ struct EntryEditor: View {
     }
     private var validation: String? { preparedDraft.bookingValidation(rounding: store.snapshot.roundingMinutes ?? 15) }
 
+    private func appendAfterCheckout(_ end: Int) {
+        let projectId = store.projects.first { !$0.archived && $0.id != draft.defaultProjectId }?.id
+            ?? draft.defaultProjectId
+        do {
+            let day = preparedDraft.applyingDefaultBreak(previous: entry.payload)
+            draft = try day.sessionAction(checkOut: false, minute: end, projectId: projectId)
+            error = nil
+        } catch { self.error = error.localizedDescription }
+    }
+
     var body: some View {
         NavigationStack {
             Form {
@@ -93,6 +103,13 @@ struct EntryEditor: View {
                         if draft.checkOut != nil {
                             ClockPicker(title: "Check-out", value: clockBinding(\.checkOut))
                             Toggle("Check-out is next day", isOn: $draft.checkOutNextDay)
+                        }
+                        if let end = draft.checkOut.flatMap(Clock.minutes), draft.checkIn != nil, bookings.isEmpty {
+                            Button("Add session", systemImage: "plus") {
+                                appendAfterCheckout(end + (draft.checkOutNextDay ? 1440 : 0))
+                            }
+                            .disabled(validation != nil)
+                            .accessibilityIdentifier("addSession")
                         }
                     }
                     Section {

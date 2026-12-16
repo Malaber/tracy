@@ -676,6 +676,25 @@ final class TracyUITests: XCTestCase {
     }
 
     @MainActor
+    func testAddSessionAfterManuallyEnteredRange() {
+        let app = XCUIApplication()
+        app.launchArguments = testArguments + ["--ui-projects", "--ui-completed-day"]
+        app.launchEnvironment["TRACY_UI_JOURNAL"] = UUID().uuidString
+        app.launch()
+        XCTAssertTrue(reveal(app.buttons["editToday"], in: app))
+        app.buttons["editToday"].tap()
+        XCTAssertTrue(reveal(app.buttons["addSession"], in: app))
+        app.buttons["addSession"].tap()
+        let project = app.buttons["sessionProject2"]
+        XCTAssertTrue(reveal(project, in: app))
+        XCTAssertTrue(project.label.contains("Project Y"))
+        app.buttons["saveEntry"].tap()
+        XCTAssertTrue(app.collectionViews["entryForm"].waitForNonExistence(timeout: 10))
+        XCTAssertTrue(reveal(app.buttons["quickAction"], in: app))
+        XCTAssertEqual(app.buttons["quickAction"].label, "Check out now")
+    }
+
+    @MainActor
     func testAddProjectSessionFromEntryEditor() {
         let app = XCUIApplication()
         app.launchArguments = testArguments + ["--ui-projects", "--ui-closed-sessions"]
