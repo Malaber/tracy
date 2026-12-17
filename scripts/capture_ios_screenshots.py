@@ -334,6 +334,8 @@ def main():
                 record_host_resources(resource_log)
                 xcodebuild(
                     output / f"{family}-build.log",
+                    "-destination-timeout",
+                    "180",
                     "-destination",
                     f"platform=iOS Simulator,id={identifier}",
                     "-resultBundlePath",

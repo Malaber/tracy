@@ -55,7 +55,7 @@ jobs:
       - run: .codex/setup.sh --ios
       - run: brew install xcodegen
       - run: .venv/bin/inv check-ios-package
-      - run: .venv/bin/inv build-ios-simulator
+      - run: .venv/bin/inv build-ios-simulator --for-testing
       - name: Create isolated simulator
         id: simulator
         env:
@@ -67,7 +67,7 @@ jobs:
           xcrun simctl bootstatus "$device_id" -b
           xcrun simctl ui "$device_id" appearance light
       - name: Native UI smoke tests
-        run: .venv/bin/inv check-ios-ui --destination="platform=iOS Simulator,id=${{ steps.simulator.outputs.id }}"
+        run: .venv/bin/inv check-ios-ui --prebuilt --destination="platform=iOS Simulator,id=${{ steps.simulator.outputs.id }}"
       - name: Remove isolated simulator
         if: always() && steps.simulator.outputs.id != ''
         run: xcrun simctl delete "${{ steps.simulator.outputs.id }}"

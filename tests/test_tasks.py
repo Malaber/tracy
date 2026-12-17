@@ -1,5 +1,6 @@
 import importlib.util
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
@@ -9,6 +10,25 @@ assert TASKS_SPEC is not None
 assert TASKS_SPEC.loader is not None
 tasks = importlib.util.module_from_spec(TASKS_SPEC)
 TASKS_SPEC.loader.exec_module(tasks)
+
+
+def test_prebuilt_ui_run_preserves_results_and_test_selection(tmp_path, monkeypatch):
+    monkeypatch.setattr(tasks, "IOS_DERIVED_DATA", tmp_path)
+    context = Mock()
+    tasks.build_ios_simulator.body(context, for_testing=True)
+    assert "ARCHS=arm64 build-for-testing" in context.run.call_args.args[0]
+    with pytest.raises(RuntimeError, match="Expected one arm64 Tracy test run"):
+        tasks.check_ios_ui.body(context, prebuilt=True)
+    products = tmp_path / "Build/Products"
+    products.mkdir(parents=True)
+    run = products / "Tracy_iphonesimulator27.1-arm64.xctestrun"
+    run.touch()
+    tasks.check_ios_ui.body(context, prebuilt=True, only="TracyUITests/Example")
+    command = context.run.call_args.args[0]
+    assert f"-xctestrun {run}" in command
+    assert f"-resultBundlePath {tmp_path}/Logs/Test/Tracy-" in command
+    assert "-only-testing:TracyUITests/Example" in command
+    assert "-project" not in command and command.endswith("test-without-building")
 
 
 def test_latest_stable_version_defaults_before_first_release():

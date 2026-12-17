@@ -315,26 +315,45 @@ def check_ios_package(c):
 
 
 @task(generate_ios_project)
-def build_ios_simulator(c):
+def build_ios_simulator(c, for_testing=False):
     """Build the universal iOS app without signing."""
+    action = "ARCHS=arm64 build-for-testing" if for_testing else "build"
     c.run(
         f"xcodebuild -project {shlex.quote(str(IOS_ROOT / 'TracyApp.xcodeproj'))} "
         "-scheme Tracy -destination 'generic/platform=iOS Simulator' "
         f"-derivedDataPath {shlex.quote(str(IOS_DERIVED_DATA))} "
-        "CODE_SIGNING_ALLOWED=NO build"
+        f"CODE_SIGNING_ALLOWED=NO {action}"
     )
 
 
-@task(generate_ios_project)
-def check_ios_ui(c, destination="platform=iOS Simulator,name=iPhone 18 Pro,OS=27.0", only=""):
+@task
+def check_ios_ui(
+    c, destination="platform=iOS Simulator,name=iPhone 18 Pro,OS=27.0", only="", prebuilt=False
+):
     """Run native UI tests; optionally select comma-separated XCTest identifiers."""
     selection = " ".join(f"-only-testing:{shlex.quote(test)}" for test in only.split(",") if test)
+    if prebuilt:
+        products = IOS_DERIVED_DATA / "Build/Products"
+        runs = list(products.glob("Tracy_*-arm64.xctestrun"))
+        if len(runs) != 1:
+            raise RuntimeError(f"Expected one arm64 Tracy test run, found {runs}")
+        results = IOS_DERIVED_DATA / "Logs/Test"
+        results.mkdir(parents=True, exist_ok=True)
+        bundle = results / f"Tracy-{time.time_ns()}.xcresult"
+        target = (
+            f"-xctestrun {shlex.quote(str(runs[0]))} -resultBundlePath {shlex.quote(str(bundle))}"
+        )
+        action = "test-without-building"
+    else:
+        generate_ios_project.body(c)
+        target = (
+            f"-project {shlex.quote(str(IOS_ROOT / 'TracyApp.xcodeproj'))} -scheme Tracy "
+            f"-derivedDataPath {shlex.quote(str(IOS_DERIVED_DATA))} CODE_SIGNING_ALLOWED=NO"
+        )
+        action = "test"
     c.run(
-        f"xcodebuild -project {shlex.quote(str(IOS_ROOT / 'TracyApp.xcodeproj'))} "
-        f"-scheme Tracy -destination {shlex.quote(destination)} "
-        f"-derivedDataPath {shlex.quote(str(IOS_DERIVED_DATA))} "
-        "-parallel-testing-enabled NO -collect-test-diagnostics never "
-        f"CODE_SIGNING_ALLOWED=NO {selection} test"
+        f"xcodebuild {target} -destination {shlex.quote(destination)} -destination-timeout 180 "
+        f"-parallel-testing-enabled NO -collect-test-diagnostics never {selection} {action}"
     )
 
 

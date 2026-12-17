@@ -92,8 +92,8 @@ final class TracyUITests: XCTestCase {
     }
 
     @MainActor
-    func testTodayLargeTextLayout() {
-        verifyTodayLayout(appearance: "dark", largeText: true)
+    func testTodayLargeTextLayout() throws {
+        try verifyTodayLayout(appearance: "dark", largeText: true)
     }
 
     @MainActor
@@ -113,7 +113,7 @@ final class TracyUITests: XCTestCase {
 
     @MainActor
     func testTodayLightClipping() throws {
-        verifyTodayLayout(appearance: "light")
+        try verifyTodayLayout(appearance: "light")
     }
 
     @MainActor
@@ -150,7 +150,7 @@ final class TracyUITests: XCTestCase {
 
     @MainActor
     func testTodayDarkClipping() throws {
-        verifyTodayLayout(appearance: "dark")
+        try verifyTodayLayout(appearance: "dark")
     }
 
     @MainActor
@@ -180,29 +180,33 @@ final class TracyUITests: XCTestCase {
     }
 
     @MainActor
-    private func verifyTodayLayout(appearance: String, largeText: Bool = false) {
+    private func verifyTodayLayout(appearance: String, largeText: Bool = false) throws {
         let app = XCUIApplication()
         app.launchArguments = testArguments + ["--ui-layout-checks", "-appearance", appearance]
         if largeText { app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"] }
         app.launch()
-        for key in [
-            "date", "billable", "headline", "breaks", "action", "section", "label.Check-in", "value.Check-in",
-            "label.Check-out", "value.Check-out", "edit", "review",
-        ] {
-            // Buttons retain their existing identifiers and inherit their label value.
-            let identifier = key == "action" ? "quickAction" : key == "edit" ? "editToday"
-                : key == "billable" ? "heroBillable" : key == "breaks" ? "heroBreaks" : "layout.\(key)"
-            let text = app.descendants(matching: .any).matching(identifier: identifier).firstMatch
-            for _ in 0..<6 {
-                if text.exists { break }
-                app.swipeUp()
+        // The layout probe exposes a custom accessibility element.
+        let billable = app.descendants(matching: .any).matching(identifier: "heroBillable").element
+        XCTAssertTrue(billable.waitForExistence(timeout: 15))
+        // Read each viewport once. Repeating whole-app queries for every label
+        // can stall the simulator's accessibility service midway through a page.
+        var remaining: Set<String> = [
+            "layout.date", "heroBillable", "layout.headline", "heroBreaks", "quickAction", "layout.section",
+            "layout.label.Check-in", "layout.value.Check-in", "layout.label.Check-out", "layout.value.Check-out",
+            "editToday", "layout.review",
+        ]
+        func checkLabels(_ element: any XCUIElementSnapshot) {
+            if remaining.remove(element.identifier) != nil {
+                XCTAssertEqual(element.value as? String, "fits", "Layout measurement for \(element.identifier)")
             }
-            guard text.waitForExistence(timeout: 5) else {
-                XCTFail("Missing measured label: \(key). \(app.debugDescription)")
-                return
-            }
-            XCTAssertEqual(text.value as? String, "fits", "\(key): \(text.debugDescription)")
+            for child in element.children { checkLabels(child) }
         }
+        try checkLabels(app.snapshot())
+        for _ in 0..<6 where !remaining.isEmpty {
+            app.swipeUp()
+            try checkLabels(app.snapshot())
+        }
+        XCTAssertTrue(remaining.isEmpty, "Missing measured labels: \(remaining.sorted())")
         let screenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         screenshot.name = "Today-layout-\(appearance)"
         screenshot.lifetime = .keepAlways
@@ -445,7 +449,7 @@ final class TracyUITests: XCTestCase {
         app.buttons["quickAction"].tap()
         XCTAssertTrue(self.reveal(app.buttons["editToday"], in: app))
         app.buttons["editToday"].tap()
-        let form = app.collectionViews.matching(NSPredicate(format: "identifier == %@", "entryForm")).firstMatch
+        let form = app.collectionViews["entryForm"]
         func reveal(_ element: XCUIElement) {
             for _ in 0..<8 {
                 if element.exists && element.isHittable { return }
@@ -453,7 +457,7 @@ final class TracyUITests: XCTestCase {
             }
             XCTAssertTrue(element.isHittable)
         }
-        let remove = app.buttons["removeBreak1"]
+        let remove = form.buttons["removeBreak1"]
         reveal(remove)
         remove.tap()
         XCTAssertTrue(remove.waitForNonExistence(timeout: 5))
@@ -463,14 +467,14 @@ final class TracyUITests: XCTestCase {
         relaunchPersistedEntry()
         XCTAssertTrue(self.reveal(app.buttons["editToday"], in: app))
         app.buttons["editToday"].tap()
-        let add = app.buttons["Add break"]
+        let add = form.buttons["Add break"]
         reveal(add)
         XCTAssertTrue(remove.waitForNonExistence(timeout: 5))
         add.tap()
         reveal(add)
         add.tap()
-        reveal(app.buttons["removeBreak2"])
-        let secondBreak = app.buttons["removeBreak2"]
+        let secondBreak = form.buttons["removeBreak2"]
+        reveal(secondBreak)
         let secondRow = form.cells.containing(.button, identifier: "removeBreak2").firstMatch
         // The nested Remove button is narrow. Swiping it can trigger auto-scroll
         // and hit the picker instead. Drag across the row's empty trailing area,
@@ -488,7 +492,7 @@ final class TracyUITests: XCTestCase {
             delete.tap()
         }
         XCTAssertTrue(secondBreak.waitForNonExistence(timeout: 5))
-        let duration = app.steppers["breakDuration1"]
+        let duration = form.steppers["breakDuration1"]
         reveal(duration)
         XCTAssertEqual(duration.value as? String, "30 minutes")
         for _ in 0..<30 { duration.buttons["breakDuration1-Decrement"].tap() }
