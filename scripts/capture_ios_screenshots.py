@@ -197,13 +197,13 @@ def set_status_bar(identifier):
     )
 
 
-def start_native_capture(identifier, stage, *, ipad=False):
+def start_native_capture(identifier, stage, *, inner=False):
     """Control the dedicated simulator for the local XCTest runner."""
 
     class CaptureHandler(BaseHTTPRequestHandler):
         def do_GET(self):
             scene = self.path.removeprefix("/")
-            if not ipad and scene in {"pose/0", "pose/90", "pose/180"}:
+            if inner and scene in {"pose/0", "pose/90", "pose/180"}:
                 try:
                     run(
                         "xcrun",
@@ -219,16 +219,16 @@ def start_native_capture(identifier, stage, *, ipad=False):
                 except Exception as error:
                     self.send_error(500, str(error))
                 return
-            pose_image = not ipad and scene in {"pose-image/0", "pose-image/90", "pose-image/180"}
+            pose_image = inner and scene in {"pose-image/0", "pose-image/90", "pose-image/180"}
             if scene not in SCENES and not pose_image:
                 self.send_error(404)
                 return
             try:
                 print(f"Capturing native frame {scene}", flush=True)
-                if ipad and scene == SCENES[0]:
+                if scene == SCENES[0]:
                     set_status_bar(identifier)
                 path = stage / f"native-{scene.replace('/', '-')}.png"
-                display = "primary" if ipad or scene == "pose-image/0" else "primary-1"
+                display = "primary-1" if inner and scene != "pose-image/0" else "primary"
                 run(
                     "xcrun",
                     "simctl",
@@ -354,15 +354,13 @@ def main():
                 values = plistlib.loads(preferences.read_bytes()) if preferences.exists() else {}
                 values.update(AppleLanguages=["en"], AppleLocale="en_US")
                 preferences.write_bytes(plistlib.dumps(values))
-                # Match the native iPad suite. Xcode resolves the cold destination
-                # and boots it once. The UI fixture launches in light appearance.
-                ipad = family == "ipad-13"
-                if not ipad:
+                # Only Duo needs the hinge set before Xcode launches the test.
+                # Let Xcode boot ordinary devices, as in the native UI suite.
+                if "duo" in family:
                     print(f"Booting {family}", flush=True)
                     run("xcrun", "simctl", "boot", identifier)
                     run("xcrun", "simctl", "bootstatus", identifier, "-b", timeout=480)
                     run("xcrun", "simctl", "ui", identifier, "appearance", "light")
-                if "duo" in family:
                     run(
                         "xcrun",
                         "simctl",
@@ -371,9 +369,9 @@ def main():
                         str(hinge),
                         "180" if family.endswith("inner") else "0",
                     )
-                if not ipad:
-                    set_status_bar(identifier)
-                capture_server = start_native_capture(identifier, stage, ipad=ipad)
+                capture_server = start_native_capture(
+                    identifier, stage, inner=family.endswith("inner")
+                )
                 record_host_resources(resource_log)
                 print(f"Starting {test} on {identifier}", flush=True)
                 xcodebuild(

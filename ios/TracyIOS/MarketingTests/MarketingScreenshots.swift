@@ -17,17 +17,18 @@ final class MarketingScreenshots: XCTestCase {
         // RPC before launching the app: it can hang in XCTest on CI.
         let app = XCUIApplication()
         func selectTab(_ title: String) {
-            // Native navigation has different AX containers on iPhone, iPad and
-            // Duo. Resolve a complete exact-label snapshot, not lazy firstMatch
-            // traversal (which stalled in XCT's first-matching-snapshot iterator).
+            // iPhone and Duo expose one button per tab. Enumerating all matches
+            // after an appearance change stalled the Duo accessibility service.
+            guard ipad else {
+                app.buttons[title].tap()
+                return
+            }
+            // iPad exposes multiple representations. Stop at the first visible one.
             let tabs = app.buttons.matching(NSPredicate(format: "label == %@", title))
-                .allElementsBoundByIndex.filter { $0.isHittable }
-            guard let tab = tabs.first else {
+            guard let tab = tabs.allElementsBoundByIndex.first(where: { $0.isHittable }) else {
                 XCTFail("No visible navigation tab \(title)")
                 return
             }
-            // iPad can expose multiple visible representations of the same tab.
-            // Destination assertions below verify the selected screen.
             tab.tap()
         }
         var detailsSwipes = 0
@@ -58,20 +59,15 @@ final class MarketingScreenshots: XCTestCase {
         app.launch()
         if innerDisplay { XCUIDevice.shared.orientation = .landscapeLeft }
         XCTAssertTrue(app.staticTexts["heroBillable"].waitForExistence(timeout: 15))
+        let config = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "capture-port", withExtension: "txt"))
+        let port = try String(contentsOf: config, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
         func capture(_ name: String) async throws {
-            let attachment: XCTAttachment
-            if innerDisplay || ipad {
-                // simctl preserves odd Duo dimensions and avoids decoding full iPad
-                // frames into UIImages in the simulator. Keep the original PNG.
-                let config = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "capture-port", withExtension: "txt"))
-                let port = try String(contentsOf: config, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
-                let url = try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/\(name)"))
-                let (data, response) = try await URLSession.shared.data(from: url)
-                XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
-                attachment = XCTAttachment(data: data, uniformTypeIdentifier: "public.png")
-            } else {
-                attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-            }
+            // simctl preserves native dimensions and avoids decoding frames into
+            // UIImages in the simulator. Keep the original PNG in the result.
+            let url = try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/\(name)"))
+            let (data, response) = try await URLSession.shared.data(from: url)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            let attachment = XCTAttachment(data: data, uniformTypeIdentifier: "public.png")
             attachment.name = "marketing-\(name)"
             attachment.lifetime = .keepAlways
             add(attachment)
@@ -88,8 +84,8 @@ final class MarketingScreenshots: XCTestCase {
         selectTab("Recent Days")
         XCTAssertTrue(app.switches["Needs attention only"].waitForExistence(timeout: 5))
         try await capture("03-recent-days")
-        showTodayTop()
         if innerDisplay {
+            showTodayTop()
             for _ in 0..<6 {
                 if app.buttons["editToday"].isHittable { break }
                 scrollToday(up: true)
@@ -122,8 +118,6 @@ final class MarketingScreenshots: XCTestCase {
             XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 10))
             let draft = try revealNotes()
             XCTAssertTrue((draft.value as? String)?.contains("Duo transition draft") == true)
-            let config = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "capture-port", withExtension: "txt"))
-            let port = try String(contentsOf: config, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
             for (index, angle) in [0, 180, 90, 180, 0, 180].enumerated() {
                 let url = try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/pose/\(angle)"))
                 let (_, response) = try await URLSession.shared.data(from: url)

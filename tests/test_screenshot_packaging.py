@@ -151,7 +151,8 @@ def test_capture_bridge_cannot_terminate_app(tmp_path, monkeypatch, capture_bund
         server.server_close()
 
 
-def test_ipad_capture_uses_primary_display_after_launch(tmp_path, monkeypatch, capture_bundle):
+@pytest.mark.parametrize("inner", [False, True])
+def test_capture_selects_active_display_after_launch(tmp_path, monkeypatch, capture_bundle, inner):
     from urllib.error import HTTPError
     from urllib.request import urlopen
 
@@ -163,19 +164,25 @@ def test_ipad_capture_uses_primary_display_after_launch(tmp_path, monkeypatch, c
             Path(args[-1]).write_bytes(b"native PNG")
 
     monkeypatch.setattr(module, "run", run)
-    server = module.start_native_capture("ipad", tmp_path, ipad=True)
+    server = module.start_native_capture("simulator", tmp_path, inner=inner)
     try:
         base = f"http://127.0.0.1:{server.server_port}"
         assert not commands
-        with pytest.raises(HTTPError) as rejected:
-            urlopen(base + "/pose/180", timeout=5)
-        assert rejected.value.code == 404
-        for scene in SCENES[:2]:
+        scenes = list(SCENES[:2])
+        displays = ["primary", "primary"]
+        if inner:
+            scenes.extend(["pose-image/0", "pose-image/90", "pose-image/180"])
+            displays = ["primary-1", "primary-1", "primary", "primary-1", "primary-1"]
+        else:
+            with pytest.raises(HTTPError) as rejected:
+                urlopen(base + "/pose/180", timeout=5)
+            assert rejected.value.code == 404
+        for scene in scenes:
             with urlopen(f"{base}/{scene}", timeout=5) as response:
                 assert response.read() == b"native PNG"
-        assert [args[2] for args, _ in commands] == ["status_bar", "io", "io"]
-        for args, timeout in commands[1:]:
-            assert args[3:6] == ("ipad", "screenshot", "--display=primary")
+        assert [args[2] for args, _ in commands] == ["status_bar"] + ["io"] * len(scenes)
+        for (args, timeout), display in zip(commands[1:], displays, strict=True):
+            assert args[3:6] == ("simulator", "screenshot", f"--display={display}")
             assert timeout == 45
     finally:
         server.shutdown()

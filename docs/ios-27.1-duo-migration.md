@@ -123,11 +123,11 @@ The capture script compiles and runs it inside the simulator: 0° for closed,
 180° for open. This helper uses simulator-specific interfaces and must never be
 linked into or shipped with an App Store app. Its failure should fail capture,
 not silently substitute an outer-screen image. XCTest's image API rounds the inner panel's odd dimensions down by one pixel.
-For inner captures, a temporary localhost server runs `simctl io screenshot
---display=primary-1` exactly when the UI test requests each scene. The test waits
+For every profile, a temporary localhost server runs `simctl io screenshot`
+exactly when the UI test requests each scene. The test waits
 for that PNG and attaches its original bytes. The ephemeral port is injected
 into the test bundle only; neither server nor capture code ships in the app.
-On iPad, let Xcode boot the cold simulator as it does for the native suite.
+For single-launch iPhone and iPad captures, let Xcode boot the cold simulator.
 The first scene sets the status bar after app launch. All ten scenes use the
 same capture bridge on the primary display. The host logs each frame and
 checks the full-resolution images after releasing simulator resources.
@@ -175,9 +175,11 @@ termination where persistence or a within-test fixture relaunch is being tested;
 do not suppress termination errors or retry failed audits into passing results.
 The CI job removes its dedicated simulator after the suite.
 
-For persistence tests, wait for editor dismissal before backgrounding and terminating
-the app. Activate SpringBoard explicitly and wait for it to become foreground;
-the Home-button event alone does not reliably change Duo foreground state.
+The full UI suite boots and installs the app before the first launch, with a
+separate deadline for simulator readiness. Between fixtures activate SpringBoard
+explicitly and wait for it to become foreground. The Home-button event alone
+does not reliably change Duo foreground state. For persistence tests, wait for
+editor dismissal and require the previous app process to stop before relaunch.
 After relaunch, wait for visible app content before querying
 navigation. Prefer typed queries over whole-tree `.any` lookups. For multiline
 editor fields, enumerate TextField and TextView snapshots scoped to the editor
@@ -217,11 +219,11 @@ immediately; a partial swipe requires Delete. Assert the row is gone in either c
 
 Native tab accessibility containers differ across iPhone, iPad and Duo; do not
 assume every tab is under `TabBar` (Duo vertical tabs appear under `Toolbar`).
-For screenshot navigation, resolve an exact-label button query with
-`allElementsBoundByIndex`, select the first visible result, then verify destination
-content before capturing. iPad can expose multiple hittable matches for a tab;
-do not require uniqueness. Avoid `.firstMatch`: a Duo CI spindump showed XCTest's
-lazy first-matching-snapshot traversal stalling after scrolling Statistics.
+Tap the named button directly on iPhone and Duo. Enumerating all matches after
+the appearance change stalled the Duo accessibility service. Only iPad exposes
+multiple matches for a tab, so there use `allElementsBoundByIndex` and stop at
+the first hittable match. Always verify destination content before capturing.
+Lazy `.firstMatch` traversal has also stalled after scrolling Statistics on Duo.
 
 Test global banners with top-mounted tabs too. A safe-area inset attached outside
 TabView covered iPad navigation when authentication expired. Give the banner its
