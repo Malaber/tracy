@@ -174,13 +174,36 @@ def package_device(export, destination, dimensions):
     return [found[scene] for scene in SCENES]
 
 
-def start_native_capture(identifier, stage):
+def set_status_bar(identifier):
+    run(
+        "xcrun",
+        "simctl",
+        "status_bar",
+        identifier,
+        "override",
+        "--time",
+        "09:41",
+        "--dataNetwork",
+        "wifi",
+        "--wifiMode",
+        "active",
+        "--wifiBars",
+        "3",
+        "--batteryState",
+        "charged",
+        "--batteryLevel",
+        "100",
+        timeout=30,
+    )
+
+
+def start_native_capture(identifier, stage, *, ipad=False):
     """Control the dedicated simulator for the local XCTest runner."""
 
     class CaptureHandler(BaseHTTPRequestHandler):
         def do_GET(self):
             scene = self.path.removeprefix("/")
-            if scene in {"pose/0", "pose/90", "pose/180"}:
+            if not ipad and scene in {"pose/0", "pose/90", "pose/180"}:
                 try:
                     run(
                         "xcrun",
@@ -196,13 +219,16 @@ def start_native_capture(identifier, stage):
                 except Exception as error:
                     self.send_error(500, str(error))
                 return
-            pose_image = scene in {"pose-image/0", "pose-image/90", "pose-image/180"}
+            pose_image = not ipad and scene in {"pose-image/0", "pose-image/90", "pose-image/180"}
             if scene not in SCENES and not pose_image:
                 self.send_error(404)
                 return
             try:
+                print(f"Capturing native frame {scene}", flush=True)
+                if ipad and scene == SCENES[0]:
+                    set_status_bar(identifier)
                 path = stage / f"native-{scene.replace('/', '-')}.png"
-                display = "primary" if scene == "pose-image/0" else "primary-1"
+                display = "primary" if ipad or scene == "pose-image/0" else "primary-1"
                 run(
                     "xcrun",
                     "simctl",
@@ -214,9 +240,8 @@ def start_native_capture(identifier, stage):
                     timeout=45,
                 )
                 data = path.read_bytes()
-                with Image.open(path) as capture:
-                    if max(high for low, high in capture.convert("RGB").getextrema()) <= 8:
-                        raise ValueError(f"Inactive display captured for {scene}")
+                # Check every frame after removing the simulator, in package_device
+                # and package_transitions. No simultaneous full-size RGB copies.
                 self.send_response(200)
                 self.send_header("Content-Type", "image/png")
                 self.send_header("Content-Length", str(len(data)))
@@ -304,7 +329,10 @@ def main():
         package = stage / "screenshots"
         for family in profiles:
             device, dimensions, version = DEVICES[family]
-            test = "testCaptureDuoInner" if family.endswith("inner") else "testCapture"
+            test = {
+                "ipad-13": "testCaptureIPad",
+                "iphone-duo-inner": "testCaptureDuoInner",
+            }.get(family, "testCapture")
             print(f"Capturing {family}: {device}", flush=True)
             identifier = run(
                 "xcrun", "simctl", "create", "Tracy marketing", device, bundles[family]
@@ -326,9 +354,14 @@ def main():
                 values = plistlib.loads(preferences.read_bytes()) if preferences.exists() else {}
                 values.update(AppleLanguages=["en"], AppleLocale="en_US")
                 preferences.write_bytes(plistlib.dumps(values))
-                run("xcrun", "simctl", "boot", identifier)
-                run("xcrun", "simctl", "bootstatus", identifier, "-b", timeout=480)
-                run("xcrun", "simctl", "ui", identifier, "appearance", "light")
+                # Match the native iPad suite. Xcode resolves the cold destination
+                # and boots it once. The UI fixture launches in light appearance.
+                ipad = family == "ipad-13"
+                if not ipad:
+                    print(f"Booting {family}", flush=True)
+                    run("xcrun", "simctl", "boot", identifier)
+                    run("xcrun", "simctl", "bootstatus", identifier, "-b", timeout=480)
+                    run("xcrun", "simctl", "ui", identifier, "appearance", "light")
                 if "duo" in family:
                     run(
                         "xcrun",
@@ -338,28 +371,11 @@ def main():
                         str(hinge),
                         "180" if family.endswith("inner") else "0",
                     )
-                run(
-                    "xcrun",
-                    "simctl",
-                    "status_bar",
-                    identifier,
-                    "override",
-                    "--time",
-                    # A literal clock stays stable across host time zones.
-                    "09:41",
-                    "--dataNetwork",
-                    "wifi",
-                    "--wifiMode",
-                    "active",
-                    "--wifiBars",
-                    "3",
-                    "--batteryState",
-                    "charged",
-                    "--batteryLevel",
-                    "100",
-                )
-                capture_server = start_native_capture(identifier, stage)
+                if not ipad:
+                    set_status_bar(identifier)
+                capture_server = start_native_capture(identifier, stage, ipad=ipad)
                 record_host_resources(resource_log)
+                print(f"Starting {test} on {identifier}", flush=True)
                 xcodebuild(
                     output / f"{family}-build.log",
                     "-destination-timeout",

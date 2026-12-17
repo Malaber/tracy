@@ -5,10 +5,13 @@ final class MarketingScreenshots: XCTestCase {
     func testCapture() async throws { try await captureScenes(innerDisplay: false) }
 
     @MainActor
+    func testCaptureIPad() async throws { try await captureScenes(innerDisplay: false, ipad: true) }
+
+    @MainActor
     func testCaptureDuoInner() async throws { try await captureScenes(innerDisplay: true) }
 
     @MainActor
-    private func captureScenes(innerDisplay: Bool) async throws {
+    private func captureScenes(innerDisplay: Bool, ipad: Bool = false) async throws {
         continueAfterFailure = false
         // The capture task creates fresh portrait simulators. Avoid a device-orientation
         // RPC before launching the app: it can hang in XCTest on CI.
@@ -57,9 +60,9 @@ final class MarketingScreenshots: XCTestCase {
         XCTAssertTrue(app.staticTexts["heroBillable"].waitForExistence(timeout: 15))
         func capture(_ name: String) async throws {
             let attachment: XCTAttachment
-            if innerDisplay {
-                // XCTest rounds the odd inner-panel dimensions down by one pixel.
-                // The local capture task returns the native simctl PNG at this exact scene.
+            if innerDisplay || ipad {
+                // simctl preserves odd Duo dimensions and avoids decoding full iPad
+                // frames into UIImages in the simulator. Keep the original PNG.
                 let config = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "capture-port", withExtension: "txt"))
                 let port = try String(contentsOf: config, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
                 let url = try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/\(name)"))
@@ -167,12 +170,13 @@ final class MarketingScreenshots: XCTestCase {
         let status = app.staticTexts["workingStatus"]
         await fulfillment(of: [XCTNSPredicateExpectation(predicate: checkedOut, object: status)], timeout: 10)
         try await capture("09-completed-day")
-        let syncStatus = app.descendants(matching: .any).matching(identifier: "syncStatusTitle").firstMatch
+        let syncStatus = app.otherElements["syncStatusTitle"]
         for _ in 0..<8 {
             if syncStatus.exists && syncStatus.isHittable { break }
             scrollToday(up: true)
         }
         XCTAssertTrue(syncStatus.waitForExistence(timeout: 5))
+        XCTAssertTrue(syncStatus.isHittable)
         XCTAssertEqual(syncStatus.label, "1 day waiting to sync")
         try await capture("04-offline")
         selectTab("Statistics")

@@ -120,10 +120,8 @@ def test_resource_diagnostic_timeout_does_not_prevent_cleanup(tmp_path, monkeypa
     assert path.read_text().count("Resource diagnostic failed") == 4
 
 
-def test_capture_bridge_cannot_terminate_app(tmp_path, monkeypatch):
-    from urllib.error import HTTPError
-    from urllib.request import Request, urlopen
-
+@pytest.fixture
+def capture_bundle(tmp_path, monkeypatch):
     monkeypatch.setattr(module, "DERIVED_DATA", tmp_path)
     bundle = (
         tmp_path
@@ -131,6 +129,12 @@ def test_capture_bridge_cannot_terminate_app(tmp_path, monkeypatch):
         / "TracyMarketingTests-Runner.app/PlugIns/TracyMarketingTests.xctest"
     )
     bundle.mkdir(parents=True)
+    return bundle
+
+
+def test_capture_bridge_cannot_terminate_app(tmp_path, monkeypatch, capture_bundle):
+    from urllib.error import HTTPError
+    from urllib.request import Request, urlopen
 
     def unexpected_command(*args, **kwargs):
         pytest.fail(f"Capture bridge must not run process-control commands: {args}")
@@ -142,6 +146,37 @@ def test_capture_bridge_cannot_terminate_app(tmp_path, monkeypatch):
         with pytest.raises(HTTPError) as rejected:
             urlopen(request, timeout=5)
         assert rejected.value.code == 501
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_ipad_capture_uses_primary_display_after_launch(tmp_path, monkeypatch, capture_bundle):
+    from urllib.error import HTTPError
+    from urllib.request import urlopen
+
+    commands = []
+
+    def run(*args, timeout):
+        commands.append((args, timeout))
+        if args[2] == "io":
+            Path(args[-1]).write_bytes(b"native PNG")
+
+    monkeypatch.setattr(module, "run", run)
+    server = module.start_native_capture("ipad", tmp_path, ipad=True)
+    try:
+        base = f"http://127.0.0.1:{server.server_port}"
+        assert not commands
+        with pytest.raises(HTTPError) as rejected:
+            urlopen(base + "/pose/180", timeout=5)
+        assert rejected.value.code == 404
+        for scene in SCENES[:2]:
+            with urlopen(f"{base}/{scene}", timeout=5) as response:
+                assert response.read() == b"native PNG"
+        assert [args[2] for args, _ in commands] == ["status_bar", "io", "io"]
+        for args, timeout in commands[1:]:
+            assert args[3:6] == ("ipad", "screenshot", "--display=primary")
+            assert timeout == 45
     finally:
         server.shutdown()
         server.server_close()

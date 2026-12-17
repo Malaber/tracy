@@ -127,6 +127,10 @@ For inner captures, a temporary localhost server runs `simctl io screenshot
 --display=primary-1` exactly when the UI test requests each scene. The test waits
 for that PNG and attaches its original bytes. The ephemeral port is injected
 into the test bundle only; neither server nor capture code ships in the app.
+On iPad, let Xcode boot the cold simulator as it does for the native suite.
+The first scene sets the status bar after app launch. All ten scenes use the
+same capture bridge on the primary display. The host logs each frame and
+checks the full-resolution images after releasing simulator resources.
 The screenshot packager still requires full native dimensions.
 After a hinge transition, `XCUIScreen.main.screenshot()` can still capture the
 inactive panel and return a black image even while accessibility queries succeed.
