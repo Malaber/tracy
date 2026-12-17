@@ -88,4 +88,7 @@ schemes:
       targets:
         Tracy: all
     test:
+      # Keep screenshots for UI failures and accessibility evidence without
+      # continuously encoding the simulator display across app relaunches.
+      preferredScreenCaptureFormat: screenshots
       targets: [TracyUITests]

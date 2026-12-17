@@ -676,17 +676,42 @@ final class TracyUITests: XCTestCase {
     }
 
     @MainActor
-    func testAddSessionAfterManuallyEnteredRange() {
+    private func revealEditorButton(_ identifier: String, in app: XCUIApplication) throws -> XCUIElement {
+        let form = app.collectionViews["entryForm"]
+        XCTAssertTrue(form.waitForExistence(timeout: 10))
+        let button = form.buttons[identifier]
+        // A fast swipe can leave the row behind the sheet toolbar on iPad,
+        // where XCTest still considers it hittable. Scroll only the editor.
+        let top = app.buttons["saveEntry"].frame.maxY + 12
+        let bottom = form.frame.maxY - 12
+        var visibleButton: XCUIElement?
+        for attempt in 0...8 {
+            let frame = button.exists ? button.frame : nil
+            if let frame, frame.minY >= top, frame.maxY <= bottom, button.isHittable {
+                visibleButton = button
+                break
+            }
+            if attempt == 8 { break }
+            let up = (frame?.minY ?? bottom) >= top
+            let from = form.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: up ? 0.7 : 0.4))
+            let to = form.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: up ? 0.4 : 0.7))
+            from.press(forDuration: 0.05, thenDragTo: to, withVelocity: .slow, thenHoldForDuration: 0.2)
+        }
+        return try XCTUnwrap(visibleButton, "Could not fully reveal \(identifier) inside the entry editor.")
+    }
+
+    @MainActor
+    func testAddSessionAfterManuallyEnteredRange() throws {
         let app = XCUIApplication()
         app.launchArguments = testArguments + ["--ui-projects", "--ui-completed-day"]
         app.launchEnvironment["TRACY_UI_JOURNAL"] = UUID().uuidString
         app.launch()
         XCTAssertTrue(reveal(app.buttons["editToday"], in: app))
         app.buttons["editToday"].tap()
-        XCTAssertTrue(reveal(app.buttons["addSession"], in: app))
-        app.buttons["addSession"].tap()
-        let project = app.buttons["sessionProject2"]
-        XCTAssertTrue(reveal(project, in: app))
+        let addSession = try revealEditorButton("addSession", in: app)
+        XCTAssertTrue(addSession.isEnabled)
+        addSession.tap()
+        let project = try revealEditorButton("sessionProject2", in: app)
         XCTAssertTrue(project.label.contains("Project Y"))
         app.buttons["saveEntry"].tap()
         XCTAssertTrue(app.collectionViews["entryForm"].waitForNonExistence(timeout: 10))
@@ -695,7 +720,7 @@ final class TracyUITests: XCTestCase {
     }
 
     @MainActor
-    func testAddProjectSessionFromEntryEditor() {
+    func testAddProjectSessionFromEntryEditor() throws {
         let app = XCUIApplication()
         app.launchArguments = testArguments + ["--ui-projects", "--ui-closed-sessions"]
         app.launchEnvironment["TRACY_UI_JOURNAL"] = UUID().uuidString
@@ -704,13 +729,11 @@ final class TracyUITests: XCTestCase {
         app.buttons["editToday"].tap()
         XCTAssertTrue(app.staticTexts["Session 1"].waitForExistence(timeout: 10))
 
-        let addSession = app.buttons["addSession"]
-        XCTAssertTrue(self.reveal(addSession, in: app))
+        let addSession = try revealEditorButton("addSession", in: app)
         XCTAssertTrue(addSession.isEnabled)
         addSession.tap()
+        let secondProject = try revealEditorButton("sessionProject2", in: app)
         XCTAssertTrue(app.staticTexts["Session 2"].waitForExistence(timeout: 5))
-        let secondProject = app.buttons["sessionProject2"]
-        XCTAssertTrue(self.reveal(secondProject, in: app))
         XCTAssertTrue(secondProject.label.contains("Project Y"))
     }
 
