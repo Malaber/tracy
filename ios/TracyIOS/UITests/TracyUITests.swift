@@ -85,10 +85,16 @@ final class TracyUITests: XCTestCase {
         app.launch()
         XCTAssertTrue(app.buttons["Statistics"].firstMatch.waitForExistence(timeout: 15))
         app.buttons["Statistics"].firstMatch.tap()
-        app.buttons["Month"].tap()
         let forecast = app.staticTexts["monthForecastTotal"]
+        XCTAssertTrue(app.staticTexts["statisticsBillable"].waitForExistence(timeout: 10))
+        XCTAssertFalse(forecast.exists)
+        app.buttons["Month"].tap()
         XCTAssertTrue(self.reveal(forecast, in: app))
         XCTAssertTrue(app.staticTexts["Projected balance"].exists)
+        XCTAssertTrue(self.reveal(app.buttons["Year"], in: app))
+        app.buttons["Year"].tap()
+        XCTAssertTrue(forecast.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["statisticsBillable"].waitForExistence(timeout: 10))
     }
 
     @MainActor
@@ -545,7 +551,7 @@ final class TracyUITests: XCTestCase {
         app.launch()
         XCTAssertTrue(self.reveal(app.buttons["editToday"], in: app))
         app.buttons["editToday"].tap()
-        let form = app.descendants(matching: .any).matching(identifier: "entryForm").firstMatch
+        let form = app.collectionViews["entryForm"]
         let add = app.buttons["addProjectBooking"]
         for _ in 0..<8 {
             if add.exists && add.isHittable { break }
@@ -707,6 +713,56 @@ final class TracyUITests: XCTestCase {
         XCTAssertTrue(preview.waitForNonExistence(timeout: 10))
         XCTAssertEqual(app.buttons["quickAction"].label, "Check out now")
         try assertVisibleProjects(["Project Y", "Project X"], in: app)
+    }
+
+    @MainActor
+    func testCheckoutAndReviewProjectTotalsAfterRelaunch() throws {
+        let app = XCUIApplication()
+        app.launchArguments = testArguments + ["--ui-projects"]
+        app.launchEnvironment["TRACY_UI_JOURNAL"] = UUID().uuidString
+        app.launch()
+        let options = app.buttons["sessionActionOptions"]
+        let save = app.buttons["saveSessionAction"]
+        func selectOption(_ title: String) {
+            XCTAssertTrue(reveal(options, in: app))
+            options.tap()
+            let action = app.buttons[title]
+            XCTAssertTrue(action.waitForExistence(timeout: 5))
+            action.tap()
+            XCTAssertTrue(save.waitForExistence(timeout: 5))
+            save.tap()
+            XCTAssertTrue(save.waitForNonExistence(timeout: 10))
+        }
+        selectOption("Prepend time")
+        selectOption("Check out at a different time")
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(reveal(app.buttons["quickAction"], in: app))
+        XCTAssertEqual(app.buttons["quickAction"].label, "Check in again")
+        // 08:00–08:30 Y, 08:30–18:00 X less the 30-minute automatic break.
+        let disclosure = app.buttons["projectTimeBreakdown"]
+        XCTAssertTrue(reveal(disclosure, in: app))
+        disclosure.tap()
+        let lists = app.collectionViews.allElementsBoundByIndex
+        let details = try XCTUnwrap(lists.first { $0.identifier == "todayDetails" } ?? lists.first)
+        func projectRows() throws -> [[String]] {
+            func values(_ node: any XCUIElementSnapshot) -> [String] {
+                let text = [node.label, node.value as? String ?? ""]
+                return text + node.children.flatMap { values($0) }
+            }
+            func rows(_ node: any XCUIElementSnapshot) -> [[String]] {
+                if node.elementType == .cell { return [values(node)] }
+                return node.children.flatMap { rows($0) }
+            }
+            return rows(try details.snapshot())
+        }
+        let rows = try projectRows()
+        for (project, duration) in [("Project X", "9h 0m"), ("Project Y", "0h 30m")] {
+            XCTAssertTrue(rows.contains { $0.contains(project) && $0.contains(duration) },
+                          "Expected \(project) with \(duration) in \(rows)")
+        }
+        disclosure.tap()
+        XCTAssertFalse(try projectRows().contains { $0.contains("Project Y") && $0.contains("0h 30m") })
     }
 
     @MainActor

@@ -48,9 +48,11 @@ def captures(tmp_path, size=(8, 16)):
     attachments = []
     for scene in SCENES:
         filename = f"{scene}.png"
-        Image.new(
+        image = Image.new(
             "RGBA", size, (220, 220, 220, 255) if scene == "01-today" else (20, 40, 60, 255)
-        ).save(export / filename)
+        )
+        image.putpixel((0, 0), (50, 50, 50, 255))
+        image.save(export / filename)
         attachments.append(
             {
                 "exportedFileName": filename,
@@ -80,7 +82,7 @@ def test_package_rejects_wrong_dimensions(tmp_path, expected):
         package_device(captures(tmp_path), tmp_path / "ready", expected)
 
 
-@pytest.mark.parametrize("problem", ["missing", "duplicate", "failed"])
+@pytest.mark.parametrize("problem", ["missing", "duplicate", "failed", "wrong-name"])
 def test_package_rejects_incomplete_or_failed_capture(tmp_path, problem):
     export = captures(tmp_path)
     path = export / "manifest.json"
@@ -90,6 +92,8 @@ def test_package_rejects_incomplete_or_failed_capture(tmp_path, problem):
         items.pop()
     elif problem == "duplicate":
         items.append(items[0])
+    elif problem == "wrong-name":
+        items[0]["suggestedHumanReadableName"] = "marketing-01-today-other.png"
     else:
         items[0]["isAssociatedWithFailure"] = True
     path.write_text(json.dumps(data))
@@ -145,6 +149,42 @@ def test_capture_bridge_cannot_terminate_app(tmp_path, monkeypatch):
 
 def test_package_rejects_light_image_in_dark_scene(tmp_path):
     export = captures(tmp_path)
-    Image.new("RGB", (8, 16), (220, 220, 220)).save(export / "05-dark.png")
+    (export / "05-dark.png").write_bytes((export / "01-today.png").read_bytes())
     with pytest.raises(ValueError, match="distinct appearances"):
         package_device(export, tmp_path / "ready", (8, 16))
+
+
+@pytest.mark.parametrize("fault", [None, "missing", "duplicate", "failed", "wrong-panel", "blank"])
+def test_duo_transition_sequence(tmp_path, monkeypatch, fault):
+    for panel, size in (("outer", (8, 16)), ("inner", (16, 12))):
+        monkeypatch.setitem(module.DEVICES, f"iphone-duo-{panel}", ("iPhone Duo", size, "27.1"))
+    items = []
+    for step, angle in enumerate([0, 180, 90, 180, 0, 180]):
+        name = f"Duo-editor-pose-{step}-{angle}_0_A4EC-0000.png"
+        size = (8, 16) if angle == 0 or fault == "wrong-panel" else (16, 12)
+        image = Image.new("RGB", size, "white")
+        if fault != "blank":
+            image.putpixel((0, 0), (0, 0, 0))
+        image.save(tmp_path / name)
+        items.append(
+            {
+                "suggestedHumanReadableName": name,
+                "exportedFileName": name,
+                "isAssociatedWithFailure": fault == "failed",
+            }
+        )
+    if fault == "missing":
+        items.pop()
+    if fault == "duplicate":
+        items.append(items[0])
+    (tmp_path / "manifest.json").write_text(json.dumps([{"attachments": items}]))
+    evidence = tmp_path / "evidence"
+    if fault:
+        with pytest.raises(ValueError):
+            module.package_transitions(tmp_path, evidence)
+    else:
+        module.package_transitions(tmp_path, evidence)
+        assert len(list(evidence.glob("*.png"))) == 6
+        for item in items:
+            name = item["exportedFileName"]
+            assert (evidence / name).read_bytes() == (tmp_path / name).read_bytes()

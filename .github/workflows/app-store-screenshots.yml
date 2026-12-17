@@ -14,6 +14,7 @@ on:
       - 'scripts/duo_hinge.m'
       - 'scripts/ensure_ios_runtimes.py'
       - 'scripts/setup_ios_ci.sh'
+      - 'scripts/verify_ios_results.py'
       - '.codex/setup.sh'
       - 'tasks.py'
       - '.github/workflows/app-store-screenshots.yml'

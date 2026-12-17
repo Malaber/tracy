@@ -57,6 +57,6 @@ The scheduled sync tried to update its own workflow pin after an unrelated chang
 ## CI reliability and coverage
 
 - [x] Pin XcodeGen by checksum and select simulator bundles by build and supported model on standard runners. Xcode 27.1 resolved iPhone and iPad on 27.2 (24B8117) and Duo on 27.1 (24A94425). Three focused UI tests passed on both ordinary devices. All 111 Python tests passed, including duplicate runtime and missing device cases.
-- [ ] Check that no tests, screenshot scenes or display transitions silently drop out. Keep diagnostics on failure and bound stalled commands.
+- [x] Require complete Xcode results with the intended device ID and OS build. Reject skipped or duplicate cases, invalid scenes and missing fold transitions. Verified against a hosted result and six real Duo frames. All 128 Python tests passed, including failure cases. Keep Xcode logs and results on failure.
 - [ ] Audit feature coverage across the web, API and iOS. Add regression tests for gaps and exercise the full suites.
 - [ ] Run the local checks, push to PR #39 and verify all expected checks against the new commit. Record the run and any remaining limitations in the PR.

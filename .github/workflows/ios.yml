@@ -3,9 +3,9 @@ name: iOS
 on:
   push:
     branches: [main]
-    paths: ['ios/**', 'tasks.py', 'scripts/ensure_ios_runtimes.py', 'scripts/setup_ios_ci.sh', '.codex/setup.sh', '.github/workflows/ios.yml']
+    paths: ['ios/**', 'tasks.py', 'scripts/ensure_ios_runtimes.py', 'scripts/setup_ios_ci.sh', 'scripts/verify_ios_results.py', '.codex/setup.sh', '.github/workflows/ios.yml']
   pull_request:
-    paths: ['ios/**', 'tasks.py', 'scripts/ensure_ios_runtimes.py', 'scripts/setup_ios_ci.sh', '.codex/setup.sh', '.github/workflows/ios.yml']
+    paths: ['ios/**', 'tasks.py', 'scripts/ensure_ios_runtimes.py', 'scripts/setup_ios_ci.sh', 'scripts/verify_ios_results.py', '.codex/setup.sh', '.github/workflows/ios.yml']
   workflow_dispatch:
 
 permissions:
@@ -17,6 +17,7 @@ concurrency:
 
 jobs:
   native:
+    name: native (${{ matrix.device }})
     runs-on: xcode-27
     timeout-minutes: 45
     env:
@@ -65,7 +66,10 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          .venv/bin/inv check-ios-ui --prebuilt --destination="platform=iOS Simulator,id=${{ steps.simulator.outputs.id }}" 2>&1 | tee e2e-artifacts/ui-tests.log
+          device_id="${{ steps.simulator.outputs.id }}"
+          .venv/bin/inv check-ios-ui --prebuilt --destination="platform=iOS Simulator,id=$device_id" 2>&1 | tee e2e-artifacts/ui-tests.log
+          python3 scripts/verify_ios_results.py --device-id "$device_id" --build "$IOS_RUNTIME_BUILD" \
+            e2e-artifacts/ios-derived-data/Logs/Test/Tracy-*.xcresult
       - name: Remove isolated simulator
         if: always() && steps.simulator.outputs.id != ''
         timeout-minutes: 3

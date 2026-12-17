@@ -7,6 +7,7 @@ import threading
 import json
 import plistlib
 from pathlib import Path
+import re
 import subprocess
 import shutil
 import tempfile
@@ -16,6 +17,7 @@ import zipfile
 from PIL import Image, ImageStat
 
 from ensure_ios_runtimes import RUNTIMES, runtime_path
+from verify_ios_results import verify_result
 
 ROOT = Path(__file__).resolve().parents[1]
 IOS = ROOT / "ios/TracyIOS"
@@ -95,10 +97,46 @@ def xcodebuild(log_path, *arguments, test_run=None):
             ],
             stdout=log,
             stderr=subprocess.STDOUT,
+            timeout=1500 if test_run else 300,
         )
     if result.returncode:
         print("\n".join(log_path.read_text().splitlines()[-80:]), file=sys.stderr, flush=True)
         result.check_returncode()
+
+
+def validated_rgb(source, scene, dimensions):
+    with Image.open(source) as image:
+        if image.size != dimensions:
+            raise ValueError(f"{scene}: expected {dimensions}, got {image.size}")
+        rgb = image.convert("RGB")
+        extrema = rgb.getextrema()
+        if max(high for low, high in extrema) <= 8 or all(low == high for low, high in extrema):
+            raise ValueError(f"Blank or inactive display: {scene}")
+        return rgb
+
+
+def package_transitions(export, evidence):
+    """Keep the original PNG for each step of the Duo editor fold sequence."""
+    evidence.mkdir(parents=True)
+    remaining = set(enumerate((0, 180, 90, 180, 0, 180)))
+    for test in json.loads((export / "manifest.json").read_text()):
+        for attachment in test["attachments"]:
+            name = attachment["suggestedHumanReadableName"]
+            if not name.startswith("Duo-editor-pose-"):
+                continue
+            match = re.fullmatch(r"Duo-editor-pose-(\d+)-(\d+)(?:_[\w-]+)?\.png", name)
+            if not match or attachment["isAssociatedWithFailure"]:
+                raise ValueError(f"Invalid Duo transition: {name}")
+            step, angle = map(int, match.groups())
+            if (step, angle) not in remaining:
+                raise ValueError(f"Duplicate or unexpected Duo transition: {name}")
+            remaining.remove((step, angle))
+            family = "iphone-duo-outer" if angle == 0 else "iphone-duo-inner"
+            source = export / attachment["exportedFileName"]
+            validated_rgb(source, name, DEVICES[family][1])
+            shutil.copyfile(source, evidence / name)
+    if remaining:
+        raise ValueError(f"Missing Duo transitions: {sorted(remaining)}")
 
 
 def package_device(export, destination, dimensions):
@@ -108,19 +146,15 @@ def package_device(export, destination, dimensions):
     for test in json.loads((export / "manifest.json").read_text()):
         for attachment in test["attachments"]:
             name = attachment["suggestedHumanReadableName"]
-            scene = next((s for s in SCENES if name.startswith(f"marketing-{s}")), None)
-            if scene is None:
+            if not name.startswith("marketing-"):
                 continue
+            scene = name.removeprefix("marketing-").split("_", 1)[0].removesuffix(".png")
+            if scene not in SCENES:
+                raise ValueError(f"Unexpected screenshot: {name}")
             if scene in found or attachment["isAssociatedWithFailure"]:
                 raise ValueError(f"Duplicate or failed screenshot: {scene}")
             target = destination / f"{scene}.png"
-            with Image.open(export / attachment["exportedFileName"]) as image:
-                if image.size != dimensions:
-                    raise ValueError(f"{scene}: expected {dimensions}, got {image.size}")
-                rgb = image.convert("RGB")
-                if max(high for low, high in rgb.getextrema()) <= 8:
-                    raise ValueError(f"Blank or inactive display: {scene}")
-                rgb.save(target)
+            validated_rgb(export / attachment["exportedFileName"], scene, dimensions).save(target)
             found[scene] = {
                 "file": target.name,
                 "width": dimensions[0],
@@ -269,7 +303,8 @@ def main():
         stage = Path(temporary)
         package = stage / "screenshots"
         for family in profiles:
-            device, dimensions, _ = DEVICES[family]
+            device, dimensions, version = DEVICES[family]
+            test = "testCaptureDuoInner" if family.endswith("inner") else "testCapture"
             print(f"Capturing {family}: {device}", flush=True)
             identifier = run(
                 "xcrun", "simctl", "create", "Tracy marketing", device, bundles[family]
@@ -333,8 +368,11 @@ def main():
                     f"platform=iOS Simulator,id={identifier}",
                     "-resultBundlePath",
                     str(result),
-                    "-only-testing:TracyMarketingTests/MarketingScreenshots/"
-                    + ("testCaptureDuoInner" if family.endswith("inner") else "testCapture"),
+                    "-test-timeouts-enabled",
+                    "YES",
+                    "-default-test-execution-time-allowance",
+                    "1200",
+                    f"-only-testing:TracyMarketingTests/MarketingScreenshots/{test}",
                     "test-without-building",
                     test_run=test_runs[0],
                 )
@@ -351,6 +389,7 @@ def main():
             # The xcresult contains every PNG. Release simulator resources
             # before decoding and validating full-resolution iPad images.
             print(f"Exporting and validating {family}", flush=True)
+            verify_result(result, RUNTIMES[version], identifier, {test})
             export = stage / f"{family}-attachments"
             run(
                 "xcrun",
@@ -366,15 +405,7 @@ def main():
                 export, package / "en-US" / family, dimensions
             )
             if family.endswith("inner"):
-                evidence = package / "review/duo-transitions"
-                evidence.mkdir(parents=True)
-                for test in json.loads((export / "manifest.json").read_text()):
-                    for attachment in test["attachments"]:
-                        name = attachment["suggestedHumanReadableName"]
-                        if name.startswith("Duo-editor-pose-"):
-                            shutil.copyfile(
-                                export / attachment["exportedFileName"], evidence / name
-                            )
+                package_transitions(export, package / "review/duo-transitions")
         (package / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
         suffix = "-" + "-".join(args.device) if args.device else ""
         archive = output / f"tracy-app-store-{args.version}{suffix}.zip"
