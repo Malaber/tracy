@@ -13,6 +13,34 @@ SCENES = module.SCENES
 package_device = module.package_device
 
 
+def test_screenshot_jobs_install_only_the_runtime_the_device_uses():
+    workflow = (SCRIPT.parents[1] / ".github/workflows/app-store-screenshots.yml").read_text()
+    assert "python3 scripts/ensure_ios_runtimes.py '${{ matrix.runtime }}'" in workflow
+    for family, (_, _, version) in module.DEVICES.items():
+        assert f"- device: {family}\n            runtime: '{version}'" in workflow
+
+
+def test_capture_launch_uses_prebuilt_test_run(tmp_path, monkeypatch):
+    from subprocess import CompletedProcess
+
+    commands = []
+
+    def record(command, **kwargs):
+        commands.append(command)
+        return CompletedProcess(command, 0)
+
+    monkeypatch.setattr(module.subprocess, "run", record)
+    test_run = tmp_path / "TracyMarketing_iphonesimulator27.1-arm64.xctestrun"
+    module.xcodebuild(tmp_path / "build.log", "build-for-testing")
+    module.xcodebuild(tmp_path / "test.log", "test-without-building", test_run=test_run)
+    build, launch = commands
+    assert build[build.index("-scheme") + 1] == "TracyMarketing"
+    assert "-xctestrun" not in build
+    assert launch[launch.index("-xctestrun") + 1] == str(test_run)
+    assert "-project" not in launch and "-scheme" not in launch
+    assert launch[-1] == "test-without-building"
+
+
 def captures(tmp_path, size=(8, 16)):
     export = tmp_path / "export"
     export.mkdir()

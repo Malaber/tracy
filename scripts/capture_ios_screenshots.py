@@ -66,23 +66,32 @@ def record_host_resources(path):
                 log.write(f"Resource diagnostic failed: {error}\n")
 
 
-def xcodebuild(log_path, *arguments):
+def xcodebuild(log_path, *arguments, test_run=None):
     """Keep full build logs and surface the failure context in the Actions log."""
+    # Resolve the package graph only at build time. Once the simulator is up,
+    # launch the prebuilt test bundle without loading the Xcode project again.
+    target = (
+        ["-xctestrun", str(test_run)]
+        if test_run is not None
+        else [
+            "-project",
+            str(IOS / "TracyApp.xcodeproj"),
+            "-scheme",
+            "TracyMarketing",
+            "-derivedDataPath",
+            str(DERIVED_DATA),
+            "CODE_SIGNING_ALLOWED=NO",
+        ]
+    )
     with log_path.open("w") as log:
         result = subprocess.run(
             [
                 "xcodebuild",
-                "-project",
-                str(IOS / "TracyApp.xcodeproj"),
-                "-scheme",
-                "TracyMarketing",
-                "-derivedDataPath",
-                str(DERIVED_DATA),
+                *target,
                 "-parallel-testing-enabled",
                 "NO",
                 "-collect-test-diagnostics",
                 "never",
-                "CODE_SIGNING_ALLOWED=NO",
                 *arguments,
             ],
             stdout=log,
@@ -250,6 +259,9 @@ def main():
         "generic/platform=iOS Simulator",
         "build-for-testing",
     )
+    test_runs = list((DERIVED_DATA / "Build/Products").glob("TracyMarketing_*.xctestrun"))
+    if len(test_runs) != 1:
+        raise RuntimeError(f"Expected one TracyMarketing test run, found {test_runs}")
     manifest = {
         "version": args.version,
         "commit": run("git", "rev-parse", "HEAD"),
@@ -318,6 +330,7 @@ def main():
                     "100",
                 )
                 capture_server = start_native_capture(identifier, stage)
+                record_host_resources(resource_log)
                 xcodebuild(
                     output / f"{family}-build.log",
                     "-destination",
@@ -327,6 +340,7 @@ def main():
                     "-only-testing:TracyMarketingTests/MarketingScreenshots/"
                     + ("testCaptureDuoInner" if family.endswith("inner") else "testCapture"),
                     "test-without-building",
+                    test_run=test_runs[0],
                 )
                 export = stage / f"{family}-attachments"
                 run(

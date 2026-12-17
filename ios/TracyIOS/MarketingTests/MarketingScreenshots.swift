@@ -27,19 +27,25 @@ final class MarketingScreenshots: XCTestCase {
             // Destination assertions below verify the selected screen.
             tab.tap()
         }
+        var detailsSwipes = 0
         func scrollToday(up: Bool, summary: Bool = false) {
             let lists = app.collectionViews.allElementsBoundByIndex
             let identifier = summary ? "todaySummary" : "todayDetails"
             let surface = lists.first(where: { $0.identifier == identifier }) ?? lists.first ?? app
-            if up { surface.swipeUp() } else { surface.swipeDown() }
+            if up {
+                surface.swipeUp()
+                detailsSwipes += 1
+            } else {
+                surface.swipeDown()
+            }
         }
         func showTodayTop() {
             selectTab("Today")
-            // Scroll both split columns to their start. Hittable alone is not
-            // sufficient: controls behind the translucent toolbar can match.
-            for summary in [true, false] {
-                for _ in 0..<4 { scrollToday(up: false, summary: summary) }
-            }
+            // Only the details list is scrolled away from the top. On compact
+            // displays both columns resolve to the same refreshable list.
+            // Reverse the gestures instead of pulling to refresh repeatedly.
+            for _ in 0..<detailsSwipes { scrollToday(up: false) }
+            detailsSwipes = 0
             XCTAssertTrue(app.staticTexts["heroBillable"].isHittable)
         }
         app.launchArguments = [

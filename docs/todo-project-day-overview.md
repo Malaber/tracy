@@ -40,3 +40,8 @@ Undo now restores a complete snapshot only against the matching revision. The AP
 Both iPhone editor tests passed for adding another project after a completed session or a manual range. The Chromium test now waits for the editor to become interactive after checkout. It verified that appending a session preserves the first range and that Undo restores the original entry.
 
 The scheduled sync tried to update its own workflow pin after an unrelated change to the shared repository. GitHub rejected the workflow edit. Tracy's Dependabot configuration already matched the live template. The selected shared workflow revision still reads that template each week and limits its commits to `.github/dependabot.yml`. Repository permissions are unchanged.
+
+## PR verification
+
+- [x] [Run the updated sync on the branch](https://github.com/Malaber/tracy/actions/runs/49928452124). The configuration matched and the job finished successfully.
+- [x] Address the iPad simulator launch failure and Duo outer-display timeout. Each job installs only the runtime for its device and launches the prebuilt test bundle. The screenshot test reverses the actual list scrolls instead of pulling to refresh repeatedly. Local iPad and Duo outer-display captures each produced all ten images. The 109 Python tests passed, including runtime selection and prebuilt launch coverage.
