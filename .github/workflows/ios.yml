@@ -67,13 +67,22 @@ jobs:
           xcrun simctl bootstatus "$device_id" -b
           xcrun simctl ui "$device_id" appearance light
       - name: Native UI smoke tests
-        run: .venv/bin/inv check-ios-ui --prebuilt --destination="platform=iOS Simulator,id=${{ steps.simulator.outputs.id }}"
+        timeout-minutes: 40
+        shell: bash
+        run: |
+          set -o pipefail
+          .venv/bin/inv check-ios-ui --prebuilt --destination="platform=iOS Simulator,id=${{ steps.simulator.outputs.id }}" 2>&1 | tee e2e-artifacts/ui-tests.log
       - name: Remove isolated simulator
         if: always() && steps.simulator.outputs.id != ''
-        run: xcrun simctl delete "${{ steps.simulator.outputs.id }}"
+        timeout-minutes: 3
+        run: |
+          trap 'xcrun simctl delete "${{ steps.simulator.outputs.id }}"' EXIT
+          xcrun simctl shutdown "${{ steps.simulator.outputs.id }}"
       - if: always()
         uses: actions/upload-artifact@v7
         with:
           name: ios-test-results-${{ matrix.device }}
-          path: e2e-artifacts/ios-derived-data/Logs/Test/*.xcresult
+          path: |
+            e2e-artifacts/ios-derived-data/Logs/Test/*.xcresult
+            e2e-artifacts/ui-tests.log
           retention-days: 7

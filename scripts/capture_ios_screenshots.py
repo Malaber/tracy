@@ -345,36 +345,42 @@ def main():
                     "test-without-building",
                     test_run=test_runs[0],
                 )
-                export = stage / f"{family}-attachments"
-                run(
-                    "xcrun",
-                    "xcresulttool",
-                    "export",
-                    "attachments",
-                    "--path",
-                    str(result),
-                    "--output-path",
-                    str(export),
-                )
-                manifest["devices"][family] = package_device(
-                    export, package / "en-US" / family, dimensions
-                )
-                if family.endswith("inner"):
-                    evidence = package / "review/duo-transitions"
-                    evidence.mkdir(parents=True)
-                    for test in json.loads((export / "manifest.json").read_text()):
-                        for attachment in test["attachments"]:
-                            name = attachment["suggestedHumanReadableName"]
-                            if name.startswith("Duo-editor-pose-"):
-                                shutil.copyfile(
-                                    export / attachment["exportedFileName"], evidence / name
-                                )
+                print(f"Captured {family}, shutting down the simulator", flush=True)
+                run("xcrun", "simctl", "shutdown", identifier, timeout=180)
             finally:
                 record_host_resources(resource_log)
                 if capture_server:
                     capture_server.shutdown()
                     capture_server.server_close()
-                run("xcrun", "simctl", "delete", identifier)
+                run("xcrun", "simctl", "delete", identifier, timeout=180)
+
+            # The xcresult contains every PNG. Release simulator resources
+            # before decoding and validating full-resolution iPad images.
+            print(f"Exporting and validating {family}", flush=True)
+            export = stage / f"{family}-attachments"
+            run(
+                "xcrun",
+                "xcresulttool",
+                "export",
+                "attachments",
+                "--path",
+                str(result),
+                "--output-path",
+                str(export),
+            )
+            manifest["devices"][family] = package_device(
+                export, package / "en-US" / family, dimensions
+            )
+            if family.endswith("inner"):
+                evidence = package / "review/duo-transitions"
+                evidence.mkdir(parents=True)
+                for test in json.loads((export / "manifest.json").read_text()):
+                    for attachment in test["attachments"]:
+                        name = attachment["suggestedHumanReadableName"]
+                        if name.startswith("Duo-editor-pose-"):
+                            shutil.copyfile(
+                                export / attachment["exportedFileName"], evidence / name
+                            )
         (package / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
         suffix = "-" + "-".join(args.device) if args.device else ""
         archive = output / f"tracy-app-store-{args.version}{suffix}.zip"

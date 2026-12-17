@@ -101,6 +101,13 @@ Tracy's entrypoint:
 ```
 
 The GitHub screenshot workflow includes both Duo displays plus iPhone and iPad.
+For routine local validation, use `.venv/bin/inv capture-ios-screenshots --device=iphone-6.3`
+or `--device=ipad-13` and leave Duo captures to the hosted jobs. A fresh Duo on
+runtime `24A94232` triggered a local Apple PosterBoard crash while initializing
+the wallpaper store. The simulator still launched that service with
+`--disabledJob=com.apple.PosterBoard`. Keep crash reporting enabled and compare
+the simulator identifier in a report with the device in the build log.
+
 Ten scenes cover Today, editing, Recent Days, pending sync, dark mode,
 Statistics, Settings, an empty day, a completed day and the month forecast. Packaging rejects missing,
 duplicate, failed, black or incorrectly sized images and produces opaque PNGs
@@ -262,7 +269,9 @@ and redundant automatic attachments while retaining the deliverable and assertio
 See [XcodeGen test-action settings](https://github.com/yonaskolb/XcodeGen/blob/master/Docs/ProjectSpec.md#test-action).
 
 `host-resources.log` records RAM, CPUs, virtual-memory counters and memory pressure
-before capture and during cleanup. CI uploads it with build logs. Native screenshot
+before build, when the simulator is ready and during cleanup. Shut down the dedicated
+simulator before exporting the test attachments and decoding the full-resolution
+images. CI uploads the resource measurements with build logs. Native screenshot
 commands retain their 45-second deadline. If standard-host captures still fail,
 isolate scene groups and measure resource usage before considering any paid option;
 never change the cost policy as an automatic workaround.

@@ -88,7 +88,8 @@ schemes:
       targets:
         Tracy: all
     test:
-      # Keep screenshots for UI failures and accessibility evidence without
-      # continuously encoding the simulator display across app relaunches.
+      # Use the explicit test attachments. Recording every action on the
+      # full-resolution iPad display can stall the accessibility service.
+      captureScreenshotsAutomatically: false
       preferredScreenCaptureFormat: screenshots
       targets: [TracyUITests]
