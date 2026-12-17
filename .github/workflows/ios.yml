@@ -3,9 +3,9 @@ name: iOS
 on:
   push:
     branches: [main]
-    paths: ['ios/**', 'tasks.py', 'scripts/ensure_ios_runtimes.py', '.codex/setup.sh', '.github/workflows/ios.yml']
+    paths: ['ios/**', 'tasks.py', 'scripts/ensure_ios_runtimes.py', 'scripts/setup_ios_ci.sh', '.codex/setup.sh', '.github/workflows/ios.yml']
   pull_request:
-    paths: ['ios/**', 'tasks.py', 'scripts/ensure_ios_runtimes.py', '.codex/setup.sh', '.github/workflows/ios.yml']
+    paths: ['ios/**', 'tasks.py', 'scripts/ensure_ios_runtimes.py', 'scripts/setup_ios_ci.sh', '.codex/setup.sh', '.github/workflows/ios.yml']
   workflow_dispatch:
 
 permissions:
@@ -21,24 +21,20 @@ jobs:
     timeout-minutes: 45
     env:
       IOS_RUNTIME_BUILD: ${{ matrix.runtime_build }}
-      IOS_RUNTIME_ID: ${{ matrix.runtime_id }}
       DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
     strategy:
       fail-fast: false
       matrix:
         include:
           - device: iPhone 18 Pro
-            runtime_version: '27.0'
-            runtime_build: 24A434
-            runtime_id: com.apple.CoreSimulator.SimRuntime.iOS-27-0
+            runtime_version: '27.2'
+            runtime_build: 24B8117
           - device: iPad Pro 13-inch (M5)
-            runtime_version: '27.0'
-            runtime_build: 24A434
-            runtime_id: com.apple.CoreSimulator.SimRuntime.iOS-27-0
+            runtime_version: '27.2'
+            runtime_build: 24B8117
           - device: iPhone Duo
             runtime_version: '27.1'
-            runtime_build: 24A94232
-            runtime_id: com.apple.CoreSimulator.SimRuntime.iOS-27-1
+            runtime_build: 24A94425
     steps:
       - uses: actions/checkout@v7
         with:
@@ -46,27 +42,26 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: '3.14'
-      - name: Verify matching Xcode build
-        run: |
-          xcodebuild -version
-          test "$(xcodebuild -version)" = "$(printf 'Xcode 27.1\nBuild version 27A9275')"
+      - run: bash scripts/setup_ios_ci.sh
       - name: Install and verify matching simulator runtime
-        run: python3 scripts/ensure_ios_runtimes.py '${{ matrix.runtime_version }}'
+        id: runtime
+        run: python3 scripts/ensure_ios_runtimes.py '${{ matrix.runtime_version }}' --device '${{ matrix.device }}'
       - run: .codex/setup.sh --ios
-      - run: brew install xcodegen
       - run: .venv/bin/inv check-ios-package
       - run: .venv/bin/inv build-ios-simulator --for-testing
       # Let Xcode resolve the destination before starting the cold simulator.
       # Native fixtures select their own appearance at launch.
       - name: Create isolated simulator
         id: simulator
+        timeout-minutes: 2
         env:
           DEVICE_NAME: ${{ matrix.device }}
+          IOS_RUNTIME_BUNDLE: ${{ steps.runtime.outputs.bundle }}
         run: |
-          device_id=$(xcrun simctl create "Tracy CI" "$DEVICE_NAME" "$IOS_RUNTIME_ID")
+          device_id=$(xcrun simctl create "Tracy CI" "$DEVICE_NAME" "$IOS_RUNTIME_BUNDLE")
           echo "id=$device_id" >> "$GITHUB_OUTPUT"
-      - name: Native UI smoke tests
-        timeout-minutes: 40
+      - name: Native UI and accessibility suite
+        timeout-minutes: 35
         shell: bash
         run: |
           set -o pipefail

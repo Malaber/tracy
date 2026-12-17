@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
     "installed_build,available",
     [(None, False), ("matching", True), ("matching", False), ("old", True)],
 )
-@pytest.mark.parametrize("build,runtime", [("24A434", "27-0"), ("24A94232", "27-1")])
+@pytest.mark.parametrize("build,runtime", [("24B8117", "27-2"), ("24A94425", "27-1")])
 def test_ci_download_requests_the_build_it_verifies(
     tmp_path, installed_build, available, build, runtime
 ):
@@ -24,11 +24,15 @@ def test_ci_download_requests_the_build_it_verifies(
     if installed_build == "matching":
         installed_build = build
     runtime_id = f"com.apple.CoreSimulator.SimRuntime.iOS-{runtime}"
-    assert "python3 scripts/ensure_ios_runtimes.py '${{ matrix.runtime_version }}'" in workflow
+    assert "--device '${{ matrix.device }}'" in workflow
+    assert "IOS_RUNTIME_BUNDLE: ${{ steps.runtime.outputs.bundle }}" in workflow
+    assert '"$DEVICE_NAME" "$IOS_RUNTIME_BUNDLE"' in workflow
+    version = runtime.replace("-", ".")
+    assert f"runtime_version: '{version}'\n            runtime_build: {build}" in workflow
     command = [
         sys.executable,
         str(ROOT / "scripts/ensure_ios_runtimes.py"),
-        runtime.replace("-", "."),
+        version,
     ]
     runtimes = (
         []
@@ -61,8 +65,6 @@ def test_ci_download_requests_the_build_it_verifies(
         env={
             **os.environ,
             "PATH": f"{tmp_path}:{os.environ['PATH']}",
-            "IOS_RUNTIME_BUILD": build,
-            "IOS_RUNTIME_ID": runtime_id,
             "CAPTURE": str(capture),
             "RUNTIMES": str(runtime_file),
             "READY": str(ready),
@@ -75,4 +77,5 @@ def test_ci_download_requests_the_build_it_verifies(
     arguments = capture.read_text().splitlines()
     requested = arguments[arguments.index("-buildVersion") + 1]
     assert requested == build
-    assert requested != "27.1"  # Version aliases can select a different runtime build.
+    # Version aliases can select a different runtime build.
+    assert requested != version

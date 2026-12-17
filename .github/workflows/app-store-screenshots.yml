@@ -13,6 +13,8 @@ on:
       - 'scripts/capture_ios_screenshots.py'
       - 'scripts/duo_hinge.m'
       - 'scripts/ensure_ios_runtimes.py'
+      - 'scripts/setup_ios_ci.sh'
+      - '.codex/setup.sh'
       - 'tasks.py'
       - '.github/workflows/app-store-screenshots.yml'
       - '.github/workflows/release.yml'
@@ -31,9 +33,9 @@ jobs:
       matrix:
         include:
           - device: iphone-6.3
-            runtime: '27.0'
+            runtime: '27.2'
           - device: ipad-13
-            runtime: '27.0'
+            runtime: '27.2'
           - device: iphone-duo-outer
             runtime: '27.1'
           - device: iphone-duo-inner
@@ -48,8 +50,8 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: '3.14'
+      - run: bash scripts/setup_ios_ci.sh
       - run: python3 scripts/ensure_ios_runtimes.py '${{ matrix.runtime }}'
-      - run: brew install xcodegen
       - run: .codex/setup.sh --ios
       - run: .venv/bin/pip install --retries 0 Pillow==13.0.0
       # Cold simulator startup and XCTest launch have taken 24 minutes on a

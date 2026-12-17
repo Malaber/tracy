@@ -22,29 +22,31 @@ Do not silently fall back to an older Xcode on CI.
 
 ### Keep the runtimes you actually need
 
-SDK version and simulator runtime version are different. The installed iOS 27.1
-runtime supports Duo only. Ordinary iPhone and iPad device types still need the
-27.0 runtime when testing with Xcode 27.1:
+SDK version and simulator runtime version are different. The iOS 27.1
+runtime supports Duo only. Both ordinary device types now support 27.2 under
+Xcode 27.1. The [runner image incident](https://github.com/actions/runner-images/issues/15374)
+describes the iOS 27.0 iPad hangs and missing destinations on image
+`20261216.0451.1`. Build against SDK 27.1 and launch these pinned runtimes.
 
 | Capture profile | Runtime build | Native screenshot pixels |
 | --- | --- | --- |
-| iPhone 18 Pro | iOS 27.0, `24A434` | 1206 × 2622 |
-| iPad Pro 13-inch (M5) | iOS 27.0, `24A434` | 2064 × 2752 |
-| Duo closed, outer screen | iOS 27.1, `24A94232` | 1398 × 2034 |
-| Duo open, inner screen, landscape | iOS 27.1, `24A94232` | 2853 × 2007 |
+| iPhone 18 Pro | iOS 27.2, `24B8117` | 1206 × 2622 |
+| iPad Pro 13-inch (M5) | iOS 27.2, `24B8117` | 2064 × 2752 |
+| Duo closed, outer screen | iOS 27.1, `24A94425` | 1398 × 2034 |
+| Duo open, inner screen, landscape | iOS 27.1, `24A94425` | 2853 × 2007 |
 
 Install the exact runtime builds, then inspect `xcrun simctl list runtimes --json`
 and each runtime's supported device types before deleting older runtimes.
 
 ```sh
-xcodebuild -downloadPlatform iOS -buildVersion 24A434 -architectureVariant arm64
-xcodebuild -downloadPlatform iOS -buildVersion 24A94232 -architectureVariant arm64
+xcodebuild -downloadPlatform iOS -buildVersion 24B8117 -architectureVariant arm64
+xcodebuild -downloadPlatform iOS -buildVersion 24A94425 -architectureVariant arm64
 ```
 
 Delete obsolete archives, downloaded installers and disposable DerivedData only
 after the new installation builds successfully. Preserve signing credentials,
-release archives needed for symbols, and simulator data you still use. Removing
-27.0 just because 27.1 is installed currently breaks iPhone/iPad test coverage.
+release archives needed for symbols, and simulator data you still use. Keep
+the older runtime installed if needed for compatibility checks.
 
 ## Migrate the interface
 
@@ -102,8 +104,8 @@ Tracy's entrypoint:
 
 The GitHub screenshot workflow includes both Duo displays plus iPhone and iPad.
 For routine local validation, use `.venv/bin/inv capture-ios-screenshots --device=iphone-6.3`
-or `--device=ipad-13` and leave Duo captures to the hosted jobs. A fresh Duo on
-runtime `24A94232` triggered a local Apple PosterBoard crash while initializing
+or `--device=ipad-13` and leave Duo captures to the hosted jobs. A fresh Duo during a local
+iOS 27.1 capture triggered an Apple PosterBoard crash while initializing
 the wallpaper store. The simulator still launched that service with
 `--disabledJob=com.apple.PosterBoard`. Keep crash reporting enabled and compare
 the simulator identifier in a report with the device in the build log.

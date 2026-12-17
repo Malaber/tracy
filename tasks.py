@@ -328,7 +328,7 @@ def build_ios_simulator(c, for_testing=False):
 
 @task
 def check_ios_ui(
-    c, destination="platform=iOS Simulator,name=iPhone 18 Pro,OS=27.0", only="", prebuilt=False
+    c, destination="platform=iOS Simulator,name=iPhone 18 Pro,OS=27.2", only="", prebuilt=False
 ):
     """Run native UI tests; optionally select comma-separated XCTest identifiers."""
     selection = " ".join(f"-only-testing:{shlex.quote(test)}" for test in only.split(",") if test)
@@ -353,6 +353,7 @@ def check_ios_ui(
         action = "test"
     c.run(
         f"xcodebuild {target} -destination {shlex.quote(destination)} -destination-timeout 180 "
+        "-test-timeouts-enabled YES -default-test-execution-time-allowance 600 "
         f"-parallel-testing-enabled NO -collect-test-diagnostics never {selection} {action}"
     )
 

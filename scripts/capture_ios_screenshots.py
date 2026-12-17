@@ -15,16 +15,14 @@ import zipfile
 
 from PIL import Image, ImageStat
 
+from ensure_ios_runtimes import RUNTIMES, runtime_path
+
 ROOT = Path(__file__).resolve().parents[1]
 IOS = ROOT / "ios/TracyIOS"
 DERIVED_DATA = ROOT / "e2e-artifacts/ios-marketing-derived-data"
-RUNTIMES = {
-    "27.0": ("com.apple.CoreSimulator.SimRuntime.iOS-27-0", "24A434"),
-    "27.1": ("com.apple.CoreSimulator.SimRuntime.iOS-27-1", "24A94232"),
-}
 DEVICES = {
-    "iphone-6.3": ("iPhone 18 Pro", (1206, 2622), "27.0"),
-    "ipad-13": ("iPad Pro 13-inch (M5)", (2064, 2752), "27.0"),
+    "iphone-6.3": ("iPhone 18 Pro", (1206, 2622), "27.2"),
+    "ipad-13": ("iPad Pro 13-inch (M5)", (2064, 2752), "27.2"),
     "iphone-duo-outer": ("iPhone Duo", (1398, 2034), "27.1"),
     "iphone-duo-inner": ("iPhone Duo", (2853, 2007), "27.1"),
 }
@@ -42,7 +40,7 @@ SCENES = (
 )
 
 
-def run(*args, timeout=None):
+def run(*args, timeout=120):
     result = subprocess.run(args, text=True, capture_output=True, timeout=timeout)
     if result.returncode:
         print(result.stdout + result.stderr, file=sys.stderr, flush=True)
@@ -225,18 +223,10 @@ def main():
     record_host_resources(resource_log)
     if run("xcodebuild", "-version") != "Xcode 27.1\nBuild version 27A9275":
         raise SystemExit("Screenshot captures require Xcode 27.1 build 27A9275")
-    runtimes = json.loads(run("xcrun", "simctl", "list", "runtimes", "--json"))["runtimes"]
-    for version in {DEVICES[name][2] for name in (args.device or DEVICES)}:
-        identifier, build = RUNTIMES[version]
-        if not any(
-            r["identifier"] == identifier and r["buildversion"] == build and r["isAvailable"]
-            for r in runtimes
-        ):
-            raise SystemExit(f"Screenshot captures require iOS {version} build {build}")
-    output = ROOT / "e2e-artifacts/app-store"
-    output.mkdir(parents=True, exist_ok=True)
+    profiles = args.device or DEVICES
+    bundles = {name: runtime_path(DEVICES[name][2], DEVICES[name][0]) for name in profiles}
     hinge = output / "duo-hinge"
-    if any("duo" in name for name in (args.device or DEVICES)):
+    if any("duo" in name for name in profiles):
         run(
             "xcrun",
             "--sdk",
@@ -268,18 +258,21 @@ def main():
         "commit": run("git", "rev-parse", "HEAD"),
         "locale": "en-US",
         "xcode": "27.1 (27A9275)",
-        "runtimes": RUNTIMES,
+        "runtimes": {
+            version: [f"com.apple.CoreSimulator.SimRuntime.iOS-{version.replace('.', '-')}", build]
+            for version, build in RUNTIMES.items()
+        },
         "content": "Synthetic local UI-test data; real app screens, no live account",
         "devices": {},
     }
     with tempfile.TemporaryDirectory(dir=output, delete=False) as temporary:
         stage = Path(temporary)
         package = stage / "screenshots"
-        for family in args.device or DEVICES:
-            device, dimensions, version = DEVICES[family]
+        for family in profiles:
+            device, dimensions, _ = DEVICES[family]
             print(f"Capturing {family}: {device}", flush=True)
             identifier = run(
-                "xcrun", "simctl", "create", "Tracy marketing", device, RUNTIMES[version][0]
+                "xcrun", "simctl", "create", "Tracy marketing", device, bundles[family]
             )
             result = stage / f"{family}.xcresult"
             capture_server = None
@@ -299,7 +292,7 @@ def main():
                 values.update(AppleLanguages=["en"], AppleLocale="en_US")
                 preferences.write_bytes(plistlib.dumps(values))
                 run("xcrun", "simctl", "boot", identifier)
-                run("xcrun", "simctl", "bootstatus", identifier, "-b")
+                run("xcrun", "simctl", "bootstatus", identifier, "-b", timeout=480)
                 run("xcrun", "simctl", "ui", identifier, "appearance", "light")
                 if "duo" in family:
                     run(
