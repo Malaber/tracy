@@ -500,6 +500,20 @@ private actor MockServer: EntrySyncService {
     #expect(switched.exactMinutes == 685)
 }
 
+@Test func overnightSwitchRoundsOnceAndCreditsRepeatedProject() throws {
+    let active = EntryPayload(checkIn: "23:30", defaultProjectId: 1)
+    let earlier = try active.prependingSession(minutes: 30, projectId: 2)
+    let switched = try earlier.sessionAction(checkOut: false, minute: 1453, projectId: 2)
+    let finished = try switched.sessionAction(checkOut: true, minute: 1471, projectId: 2)
+    #expect(finished.checkIn == "23:00" && finished.checkOut == "00:31")
+    #expect(finished.checkOutNextDay && finished.exactMinutes == 91)
+    #expect(finished.projectTimeBreakdown(billableMinutes: nil, rounding: 15) == [
+        .init(projectId: 1, minutes: 43), .init(projectId: 2, minutes: 62),
+    ])
+    let resumed = try finished.reopened()
+    #expect(resumed.sessions == switched.sessions && resumed.exactMinutes == 73)
+}
+
 @Test func switchingPreservesProjectBreaksAndNotes() throws {
     let day = EntryPayload(checkIn: "08:21", breaks: [WorkBreak(durationMinutes: 10)], notes: "Keep", defaultProjectId: 1)
     let switched = try day.sessionAction(checkOut: false, minute: 600, projectId: 2)

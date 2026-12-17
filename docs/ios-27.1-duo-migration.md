@@ -145,7 +145,7 @@ space on the inner display.
 Exercise closed → open → partially folded → closed while editing and while a
 session is running. Check selection, draft, focus, sheets and scroll position.
 Tracy's inner-display capture test also opens an editor during an active session,
-types an unsaved note, and changes the hinge through 0°, 180°, 90°, 180°, and 0°.
+types an unsaved note, and changes the hinge through 0°, 180°, 90°, 180°, 0° and 180°.
 It waits for the real display-size transition, verifies the draft and Save action,
 then saves and checks that the session remains active. Pose evidence is packaged
 under `review/duo-transitions`, separately from the forty App Store scenes.
@@ -266,7 +266,7 @@ the earlier memory-floor requirement was removed.
 The marketing scheme disables automatic screen capture/video recording through
 XcodeGen's `captureScreenshotsAutomatically: false` and explicitly selects
 `preferredScreenCaptureFormat: screenshots`. Tests still attach every required
-native PNG and all five fold-transition images. This removes continuous recording
+native PNG and all six fold-transition images. This removes continuous recording
 and redundant automatic attachments while retaining the deliverable and assertions.
 See [XcodeGen test-action settings](https://github.com/yonaskolb/XcodeGen/blob/master/Docs/ProjectSpec.md#test-action).
 

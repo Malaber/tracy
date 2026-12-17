@@ -46,8 +46,13 @@ async function assertAuthenticationOptions(response, allowedCredentials) {
 async function main() {
   await fs.mkdir(artifactDir, { recursive: true });
   const browser = await chromium.launch(browserChannel ? { channel: browserChannel } : {});
-  const context = await browser.newContext({ viewport: { width: 1280, height: 960 } });
+  const context = await browser.newContext({
+    viewport: { width: 1280, height: 960 }, timezoneId: "Europe/Berlin", locale: "en-US",
+  });
   const page = await context.newPage();
+  // Keep the tracker on a weekday across reloads, regardless of runner time.
+  // Timers still run normally and the backend uses its real authentication clock.
+  await page.clock.setFixedTime(new Date("2026-10-28T15:00:00+01:00"));
   page.setDefaultTimeout(15_000);
   page.setDefaultNavigationTimeout(15_000);
   const authenticator = await createVirtualAuthenticator(context, page, {
@@ -99,12 +104,41 @@ async function main() {
     });
     assert.equal(firstSave.notes, "Passkey e2e entry");
 
-    log("Correcting checkout and editing session boundaries");
-    const catalogResponse = await page.request.post(new URL("/api/v1/projects", baseUrl).toString(),
-      { data: { name: "Client project" } });
-    assert(catalogResponse.ok());
-    const catalog = await catalogResponse.json();
-    const projectID = catalog.projects.find(project => project.name === "Client project").id;
+    log("Flushing edits on a week jump, returning to today and undoing the saved change");
+    const jump = async (control, date) => {
+      await page.locator(control).click();
+      await page.waitForFunction(expected => document.querySelector("#workDate").value === expected
+        && !document.querySelector(".entry-card").inert, date);
+      assert.equal(await page.locator("#goToToday").isVisible(), date !== "2026-10-28");
+    };
+    const changed = await saveSessions(async () => {
+      await page.locator("#notes").fill("Saved before leaving");
+      await jump("#previousWeek", "2026-10-21");
+    });
+    assert.equal(changed.notes, "Saved before leaving");
+    assert.equal(await page.locator("#notes").inputValue(), "");
+    assert(await page.locator("#undoEntry").isDisabled());
+    await jump("#nextWeek", "2026-10-28");
+    assert.equal(await page.locator("#notes").inputValue(), changed.notes);
+    await jump("#nextWeek", "2026-11-04");
+    await jump("#goToToday", "2026-10-28");
+    const restored = await saveSessions(() => page.locator("#undoEntry").click());
+    assert.equal(restored.notes, firstSave.notes);
+    assert(await page.locator("#undoEntry").isDisabled());
+
+    const createProject = async (name) => {
+      await page.locator("#manageProjects").click();
+      await page.locator("#projectName").fill(name);
+      const created = waitForPost(page, /\/api\/v1\/projects$/);
+      await page.getByRole("button", { name: "Create project" }).click();
+      const result = await created;
+      assert(result.ok(), await result.text());
+      await page.locator(".project-catalog-name").filter({ hasText: name }).waitFor();
+      await page.locator("#closeProjects").click();
+      return (await result.json()).projects.find(project => project.name === name).id;
+    };
+    log("Creating a project, correcting checkout and editing session boundaries");
+    const projectID = await createProject("Client project");
     await page.reload();
     await page.waitForFunction(() => document.querySelector("#checkIn")?.value === "08:00");
     await page.locator("#checkOutOptions").click();
@@ -145,10 +179,7 @@ async function main() {
     await page.locator('.primary-nav [data-view="tracker"]').click();
 
     log("Prepending a session and switching the running project");
-    const secondCatalog = await page.request.post(new URL("/api/v1/projects", baseUrl).toString(),
-      { data: { name: "Design" } });
-    assert(secondCatalog.ok());
-    const designID = (await secondCatalog.json()).projects.find(project => project.name === "Design").id;
+    const designID = await createProject("Design");
     await page.reload();
     await page.waitForFunction(() => document.querySelector("#checkIn")?.value === "08:23");
     const active = await saveSessions(() => page.locator("#checkOut").fill(""));
@@ -185,8 +216,63 @@ async function main() {
     assert.deepEqual(switched.sessions[2], { project_id: designID, start: 795, end: null, break_minutes: null });
     const undone = await saveSessions(() => page.locator("#undoEntry").click());
     assert.deepEqual(undone.sessions, prepended.sessions);
+    log("Checking in to another project, checking out and reviewing rounded totals");
+    await page.locator("#checkInOptions").click();
+    await page.locator("#sessionActionProject").selectOption(String(designID));
+    await page.locator("#sessionActionTime").fill("13:15");
+    const checkedIn = await saveSessions(() => page.locator("#confirmSessionAction").click());
+    assert.deepEqual(checkedIn.sessions, switched.sessions);
+    await page.locator("#checkOutOptions").click();
+    await page.locator("#checkoutAtTime").click();
+    await page.locator("#sessionActionTime").fill("14:15");
+    const finished = await saveSessions(() => page.locator("#confirmSessionAction").click());
+    assert.equal(finished.exact_minutes, 382);
+    assert.equal(finished.billable_minutes, 390);
+    await page.reload();
+    await page.waitForFunction(() => document.querySelector("#checkOut")?.value === "14:15");
     await page.locator("#projectTimeBreakdown summary").click();
-    await page.locator("#projectTimeList").filter({ hasText: "Design" }).waitFor();
+    const rows = page.locator("#projectTimeList .project-time-row");
+    await rows.first().waitFor();
+    assert.deepEqual(await rows.evaluateAll(items => items.map(row =>
+      [row.querySelector("span").textContent, row.querySelector("strong").textContent])),
+      [["Client project", "4 h 52 min"], ["Design", "1 h 38 min"]]);
+    await page.locator("#projectTimeBreakdown summary").click();
+    assert.equal(await rows.first().isVisible(), false);
+
+    log("Archiving a project without losing its time, then restoring it");
+    await page.locator("#manageProjects").click();
+    const design = page.locator(".project-catalog-row").filter({ hasText: "Design" });
+    await design.getByRole("button", { name: "Archive", exact: true }).click();
+    await design.getByRole("button", { name: "Unarchive" }).waitFor();
+    assert.equal(await page.locator(`#defaultProject option[value="${designID}"]`).count(), 0);
+    await page.locator("#closeProjects").click();
+    await page.reload();
+    await page.locator("#projectTimeBreakdown summary").click();
+    assert.equal(await rows.filter({ hasText: "Design" }).locator("strong").textContent(), "1 h 38 min");
+    await page.locator("#manageProjects").click();
+    await design.getByRole("button", { name: "Unarchive" }).click();
+    await design.getByRole("button", { name: "Archive", exact: true }).waitFor();
+    await page.locator("#closeProjects").click();
+
+    log("Reviewing periods, monthly forecast and saved CSV values");
+    await page.locator('.primary-nav [data-view="statistics"]').click();
+    await page.locator("#monthForecast").waitFor();
+    await page.locator("#statBillable").filter({ hasText: "6.50 h" }).waitFor();
+    for (const period of ["year", "week"]) {
+      await page.locator(`[data-period="${period}"]`).click();
+      await page.waitForFunction(value =>
+        new URL(document.querySelector("#exportCsv").href).searchParams.get("period") === value, period);
+      assert.equal(await page.locator("#monthForecast").isVisible(), false);
+      assert.equal(await page.locator("#statBillable").textContent(), "6.50 h");
+    }
+    const downloading = page.waitForEvent("download");
+    await page.locator("#exportCsv").click();
+    const csv = await downloading;
+    assert.equal(csv.suggestedFilename(), "tracy-2026-10-26-2026-11-01.csv");
+    const contents = await fs.readFile(await csv.path(), "utf8");
+    assert.equal(contents.trim().split(/\r?\n/).length, 8);
+    assert(contents.includes("2026-10-28,Wednesday,Working day,6.37,6.50,8.00,-1.50,Passkey e2e entry"));
+    await page.locator('.primary-nav [data-view="tracker"]').click();
 
     log("Marking and removing a vacation date range");
     const trackedDate = await page.locator("#workDate").inputValue();
@@ -246,6 +332,21 @@ async function main() {
     await page.waitForFunction(
       () => !document.querySelector("#dayStatus")?.textContent?.includes("Vacation"),
     );
+
+    log("Saving and reopening time preferences");
+    await page.locator("#settingsButton").click();
+    await page.locator("#federalState").selectOption("NW");
+    await page.locator("#dailyTarget").fill("7.5");
+    await page.locator("#roundingMinutes").selectOption("5");
+    await page.getByRole("button", { name: "Save settings" }).click();
+    await page.locator("#settingsDialog").waitFor({ state: "hidden" });
+    await page.reload();
+    await page.locator("#settingsButton").click();
+    await page.locator("#settingsDialog").waitFor();
+    assert.equal(await page.locator("#federalState").inputValue(), "NW");
+    assert.equal(await page.locator("#dailyTarget").inputValue(), "7.5");
+    assert.equal(await page.locator("#roundingMinutes").inputValue(), "5");
+    await page.locator("#settingsDialog .close-modal").click();
 
     log("Adding and renaming passkey on second authenticator");
     await page.goto(new URL("/security", baseUrl).toString(), { waitUntil: "networkidle" });

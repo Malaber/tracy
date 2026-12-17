@@ -330,6 +330,20 @@ test("project sessions preserve repeated projects, exclude gaps and deduct only 
   assert.equal(projected.exact,705);
 });
 
+test("overnight switch rounds once and credits a repeated project", () => {
+  const day = { sessions: [{ project_id: 1, start: 1410, end: null, break_minutes: null }] };
+  day.sessions = prependSession(day, 30, 2);
+  day.sessions = sessionAction(day, "switch", 1453, 2);
+  day.sessions = sessionAction(day, "check-out", 1470, 2);
+  assert.deepEqual(calculateSessions(day.sessions, 15), { exact: 90, billable: 90, breakMinutes: 0 });
+  day.sessions = sessionAction(day, "check-out", 1471, 2);
+  const totals = calculateSessions(day.sessions, 15);
+  assert.deepEqual(totals, { exact: 91, billable: 105, breakMinutes: 0 });
+  assert.deepEqual(projectTimeBreakdown(day, totals.billable), [
+    { project_id: 2, minutes: 62 }, { project_id: 1, minutes: 43 },
+  ]);
+});
+
 test("switch and check-in close the previous project at the same minute without mutating it", () => {
   const entry = { check_in: "08:21", default_project_id: 1, breaks: [{ mode: "duration", duration_minutes: 10 }] };
   const sessions = sessionAction(entry, "switch", 600, 2);
@@ -371,13 +385,15 @@ test("prepend inserts time before the day without shifting any later project", (
     ({ start: i + 10, end: i + 11 })) }, 10, 2), /50 sessions/);
 });
 
-test("web autosaves valid day edits and undo restores the previous saved entry", async () => {
+test("web autosaves valid day edits and undo restores the previous saved entry", async (t) => {
   const { JSDOM } = await import("jsdom");
   const dom = new JSDOM(await fs.readFile(new URL("../templates/index.html", import.meta.url), "utf8"), { url: "https://tracy.example" });
   const keys = ["document", "location", "fetch", "Date", "setInterval"];
   const originals = Object.fromEntries(keys.map(key => [key, globalThis[key]]));
   let now = "2026-10-12T14:00:00Z";
   let writes = 0;
+  let pendingSave;
+  let rejectStale = false;
   let entry = {
     date: "2026-10-12", saved: false, revision: "missing", is_day_off: false,
     check_in: null, check_out: null, check_out_next_day: false, breaks: [],
@@ -407,6 +423,8 @@ test("web autosaves valid day edits and undo restores the previous saved entry",
       if (url.includes("/statistics?")) return { ok: true, json: async () => structuredClone(stats) };
       if (url.includes("/entries/") && options.method === "PUT") {
         assert.equal(options.headers["If-Match"], entry.revision);
+        if (pendingSave) await pendingSave.promise;
+        if (rejectStale) return { ok: false, status: 409, json: async () => ({ detail: "Stale revision" }) };
         entry = { ...entry, ...JSON.parse(options.body), saved: true, revision: `r${++writes}` };
         return { ok: true, json: async () => structuredClone(entry) };
       }
@@ -415,25 +433,31 @@ test("web autosaves valid day edits and undo restores the previous saved entry",
     };
     await import(`./app.js?autosave-test=${originals.Date.now()}`);
     const el = id => document.getElementById(id);
-    for (let i = 0; i < 100 && el("saveStatus").textContent.startsWith("Changes save"); i++) {
+    // Only the debounce uses a timer. The in-memory API settles in microtasks.
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const advance = async (ms = 0) => {
+      t.mock.timers.tick(ms);
       await new Promise(resolve => setImmediate(resolve));
-    }
+    };
+    await advance();
     assert.equal(el("saveStatus").textContent, "Ready — changes save automatically");
     el("notes").value = "First note";
     el("notes").dispatchEvent(new dom.window.Event("input", { bubbles: true }));
-    for (let i = 0; i < 30 && writes < 1; i++) await new Promise(resolve => setTimeout(resolve, 50));
+    await advance(649);
+    assert.equal(writes, 0);
+    await advance(1);
     assert.equal(writes, 1);
     assert.equal(entry.notes, "First note");
     assert.equal(el("undoEntry").disabled, false, el("saveStatus").textContent);
 
     el("checkIn").value = "08:00";
     el("checkIn").dispatchEvent(new dom.window.Event("input", { bubbles: true }));
-    for (let i = 0; i < 30 && writes < 2; i++) await new Promise(resolve => setTimeout(resolve, 50));
+    await advance(650);
     assert.equal(writes, 2);
     assert.equal(entry.check_in, "08:00");
 
     el("undoEntry").click();
-    for (let i = 0; i < 30 && el("saveStatus").textContent !== "Last save undone"; i++) await new Promise(resolve => setTimeout(resolve, 50));
+    await advance();
     assert.equal(writes, 3);
     assert.equal(entry.check_in, null);
     assert.equal(entry.notes, "First note");
@@ -443,24 +467,55 @@ test("web autosaves valid day edits and undo restores the previous saved entry",
 
     el("notes").value = "Another saved note";
     el("notes").dispatchEvent(new dom.window.Event("input", { bubbles: true }));
-    for (let i = 0; i < 30 && (writes < 4 || el("undoEntry").disabled); i++) await new Promise(resolve => setTimeout(resolve, 50));
+    await advance(650);
     assert.equal(writes, 4);
     assert.equal(entry.notes, "Another saved note");
 
     el("notes").value = "Unsaved note";
     el("notes").dispatchEvent(new dom.window.Event("input", { bubbles: true }));
     el("undoEntry").click();
-    for (let i = 0; i < 30 && (el("saveStatus").textContent !== "Unsaved changes discarded" || el("undoEntry").disabled); i++) await new Promise(resolve => setTimeout(resolve, 50));
+    await advance(650);
+    assert.equal(el("saveStatus").textContent, "Unsaved changes discarded");
     assert.equal(writes, 4);
     assert.equal(el("notes").value, "Another saved note");
     assert.equal(el("undoEntry").disabled, false, el("saveStatus").textContent);
 
     el("undoEntry").click();
-    for (let i = 0; i < 30 && el("saveStatus").textContent !== "Last save undone"; i++) await new Promise(resolve => setTimeout(resolve, 50));
+    await advance();
+    assert.equal(el("saveStatus").textContent, "Last save undone");
     assert.equal(writes, 5);
     assert.equal(el("notes").value, "First note");
     assert.equal(el("undoEntry").disabled, true);
-    await new Promise(resolve => setTimeout(resolve, 25));
+    // Let the second debounce fire while the first write is blocked. The next
+    // request must use the new revision and keep the latest text in the editor.
+    const typeNote = value => {
+      el("notes").value = value;
+      el("notes").dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+    };
+    pendingSave = Promise.withResolvers();
+    typeNote("In flight");
+    await advance(650);
+    assert.equal(el("saveEntry").disabled, true);
+    typeNote("Newer edit");
+    await advance(650);
+    assert.equal(writes, 5);
+    pendingSave.resolve();
+    pendingSave = null;
+    await advance();
+    assert.equal(entry.notes, "In flight");
+    assert.equal(el("notes").value, "Newer edit");
+    await advance();
+    assert.equal(writes, 7);
+    assert.equal(entry.notes, "Newer edit");
+
+    rejectStale = true;
+    typeNote("Preserve on conflict");
+    el("previousWeek").click();
+    await advance(650);
+    assert.equal(writes, 7);
+    assert.equal(el("workDate").value, entry.date);
+    assert.equal(el("notes").value, "Preserve on conflict");
+    assert.equal(el("saveStatus").textContent, "Save failed — your changes are still here");
   } finally {
     for (const [key, value] of Object.entries(originals)) {
       if (value === undefined) delete globalThis[key]; else globalThis[key] = value;
