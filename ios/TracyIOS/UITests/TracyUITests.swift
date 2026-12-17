@@ -246,14 +246,9 @@ final class TracyUITests: XCTestCase {
         var verified = Set<String>()
         var pending = Set<String>()
         var gestures: [(String, Bool)] = []
-        func key(_ element: XCUIElement) -> String {
+        func key(_ element: any XCUIElementSnapshot) -> String {
             // Repeated values elsewhere on the page must not validate one another.
             "\(element.elementType.rawValue)|\(element.identifier)|\(element.label)|\(Int(element.frame.minX.rounded()))|\(Int(element.frame.width.rounded()))"
-        }
-        func unobscured(_ element: XCUIElement, bars: [CGRect]) -> Bool {
-            let frame = element.frame
-            return !frame.isEmpty && app.frame.contains(frame)
-                && !bars.contains { $0.intersects(frame) }
         }
         for viewport in 0..<12 {
             var findings: [XCUIAccessibilityAuditIssue] = []
@@ -261,35 +256,40 @@ final class TracyUITests: XCTestCase {
                 findings.append(issue)
                 return true // Process every finding below, outside the audit service callback.
             }
-            let bounds = app.frame
-            let topBars = app.navigationBars.allElementsBoundByIndex.filter { $0.exists }.map { element in
+            // Resolve the hierarchy once, including split columns only when
+            // present. Missing column queries can stall compact simulators.
+            let screen = try app.snapshot()
+            let bounds = screen.frame
+            var elements: [any XCUIElementSnapshot] = []
+            func collect(_ node: any XCUIElementSnapshot) {
+                elements.append(node)
+                for child in node.children { collect(child) }
+            }
+            collect(screen)
+            let summary = elements.first { $0.identifier == "todaySummary" }
+            let details = elements.first { $0.identifier == "todayDetails" }
+            let topBars = elements.filter { $0.elementType == .navigationBar }.map { element in
                 var frame = element.frame
                 // UIKit reports the split detail bar across the entire iPad window.
                 // Constrain it to the content column it actually decorates.
-                let columnID = element.identifier == "Day details" ? "todayDetails"
-                    : element.identifier == "Today" ? "todaySummary" : ""
-                if !columnID.isEmpty {
-                    let column = app.descendants(matching: .any).matching(identifier: columnID).firstMatch
-                    if column.exists {
-                        frame.origin.x = column.frame.minX
-                        frame.size.width = column.frame.width
-                    }
-                    if columnID == "todayDetails" {
-                        let sidebar = app.descendants(matching: .any).matching(identifier: "todaySummary").firstMatch
-                        if sidebar.exists && sidebar.frame.width < bounds.width * 0.8 {
-                            // In portrait iPad the sidebar overlays the full-width
-                            // detail navigation stack, including its reported bar.
-                            let visibleMinX = max(frame.minX, sidebar.frame.maxX)
-                            frame = CGRect(x: visibleMinX, y: frame.minY,
-                                           width: max(0, frame.maxX - visibleMinX), height: frame.height)
-                        }
-                    }
+                let column = element.identifier == "Day details" ? details
+                    : element.identifier == "Today" ? summary : nil
+                if let column {
+                    frame.origin.x = column.frame.minX
+                    frame.size.width = column.frame.width
+                }
+                if element.identifier == "Day details", let sidebar = summary, sidebar.frame.width < bounds.width * 0.8 {
+                    // In portrait iPad the sidebar overlays the full-width
+                    // detail navigation stack, including its reported bar.
+                    let visibleMinX = max(frame.minX, sidebar.frame.maxX)
+                    frame = CGRect(x: visibleMinX, y: frame.minY,
+                                   width: max(0, frame.maxX - visibleMinX), height: frame.height)
                 }
                 return frame.width > frame.height
                     ? CGRect(x: frame.minX, y: bounds.minY, width: frame.width, height: frame.maxY - bounds.minY)
                     : frame
             }
-            let bottomBars = app.tabBars.allElementsBoundByIndex.filter { $0.exists }.map { element in
+            let bottomBars = elements.filter { $0.elementType == .tabBar }.map { element in
                 let frame = element.frame
                 guard frame.width > frame.height else { return frame }
                 // iPad places its horizontal tab bar at the top; Duo can use a
@@ -299,17 +299,23 @@ final class TracyUITests: XCTestCase {
                     : CGRect(x: frame.minX, y: frame.minY, width: frame.width, height: bounds.maxY - frame.minY)
             }
             let bars = topBars + bottomBars
+            func unobscured(_ element: any XCUIElementSnapshot) -> Bool {
+                let frame = element.frame
+                return !frame.isEmpty && bounds.contains(frame)
+                    && !bars.contains { $0.intersects(frame) }
+            }
             print("Contrast viewport bounds: \(bounds); navigation: \(topBars); tabs: \(bottomBars)")
             var failing = Set<String>()
             for issue in findings {
-                guard let element = issue.element, element.exists else {
+                guard let reported = issue.element else {
                     XCTFail("Unresolved contrast finding: \(issue.detailedDescription)")
                     return
                 }
+                let element = try reported.snapshot()
                 let identity = key(element)
                 print("Contrast finding: \(identity); frame: \(element.frame)")
                 failing.insert(identity)
-                if unobscured(element, bars: bars) {
+                if unobscured(element) {
                     XCTFail("Visible contrast failure for \(identity): \(issue.detailedDescription)")
                     return
                 }
@@ -317,8 +323,8 @@ final class TracyUITests: XCTestCase {
             }
             // The audit can identify a containing button instead of its text label.
             // Resolve and verify the same element type; a child label cannot clear it.
-            let candidates = app.staticTexts.allElementsBoundByIndex + app.buttons.allElementsBoundByIndex
-            for element in candidates where unobscured(element, bars: bars) {
+            let candidates = elements.filter { $0.elementType == .staticText || $0.elementType == .button }
+            for element in candidates where unobscured(element) {
                 let identity = key(element)
                 if !failing.contains(identity) { verified.insert(identity) }
             }
@@ -329,19 +335,16 @@ final class TracyUITests: XCTestCase {
                 XCTFail("Cannot reveal deferred contrast finding: \(identity)")
                 return
             }
-            let details = app.descendants(matching: .any).matching(identifier: "todayDetails").firstMatch
-            let summary = app.descendants(matching: .any).matching(identifier: "todaySummary").firstMatch
-            let surfaceID = details.exists && details.frame.intersects(target.frame) ? "todayDetails"
-                : summary.exists ? "todaySummary" : ""
-            gestures.append((surfaceID, target.frame.midY > app.frame.midY))
+            let surfaceID = details?.frame.intersects(target.frame) == true ? "todayDetails"
+                : summary != nil ? "todaySummary" : ""
+            gestures.append((surfaceID, target.frame.midY > bounds.midY))
             // A second audit in one automation session can time out in Apple's
             // service. Recreate the same deterministic fixture and replay scrolling.
             app.terminate()
             app.launch()
             XCTAssertTrue(app.staticTexts["heroBillable"].waitForExistence(timeout: 15))
             for (identifier, upward) in gestures {
-                let surface = identifier.isEmpty ? app
-                    : app.descendants(matching: .any).matching(identifier: identifier).firstMatch
+                let surface = identifier.isEmpty ? app : app.collectionViews[identifier]
                 let start = surface.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.65))
                 let end = surface.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35))
                 if upward { start.press(forDuration: 0.05, thenDragTo: end) }
@@ -608,7 +611,29 @@ final class TracyUITests: XCTestCase {
     }
 
     @MainActor
-    func testProjectSessionCheckInOptionsAndEditor() {
+    private func assertVisibleProjects(_ names: Set<String>, in app: XCUIApplication) throws {
+        let lists = app.collectionViews.allElementsBoundByIndex
+        let details = lists.first { $0.identifier == "todayDetails" } ?? lists.first ?? app
+        var missing = names
+        for step in 0...8 {
+            // Virtualized session labels are absent until scrolled into view.
+            // Only request hit testing for labels in the current snapshot.
+            func inspect(_ node: any XCUIElementSnapshot) {
+                if node.elementType == .staticText, missing.contains(node.label),
+                   details.staticTexts[node.label].isHittable {
+                    missing.remove(node.label)
+                }
+                for child in node.children { inspect(child) }
+            }
+            try inspect(details.snapshot())
+            if missing.isEmpty { return }
+            if step < 8 { details.swipeUp() }
+        }
+        XCTFail("Missing visible project sessions: \(missing.sorted())")
+    }
+
+    @MainActor
+    func testProjectSessionCheckInOptionsAndEditor() throws {
         let app = XCUIApplication()
         app.launchArguments = testArguments + ["--ui-projects", "--ui-sessions"]
         app.launchEnvironment["TRACY_UI_JOURNAL"] = UUID().uuidString
@@ -621,7 +646,7 @@ final class TracyUITests: XCTestCase {
         app.buttons["saveSessionAction"].tap()
         XCTAssertTrue(self.reveal(app.buttons["quickAction"], in: app))
         XCTAssertEqual(app.buttons["quickAction"].label, "Check out now")
-        XCTAssertTrue(self.reveal(app.staticTexts["Project Y"].firstMatch, in: app))
+        try assertVisibleProjects(["Project Y"], in: app)
         XCTAssertTrue(self.reveal(app.buttons["editToday"], in: app))
         app.buttons["editToday"].tap()
         XCTAssertTrue(app.staticTexts["Session 1"].waitForExistence(timeout: 10))
@@ -640,7 +665,7 @@ final class TracyUITests: XCTestCase {
     }
 
     @MainActor
-    func testSwitchProjectFromCheckoutMenu() {
+    func testSwitchProjectFromCheckoutMenu() throws {
         let app = XCUIApplication()
         app.launchArguments = testArguments + ["--ui-projects"]
         app.launchEnvironment["TRACY_UI_JOURNAL"] = UUID().uuidString
@@ -659,12 +684,11 @@ final class TracyUITests: XCTestCase {
         save.tap()
         XCTAssertTrue(save.waitForNonExistence(timeout: 10))
         XCTAssertEqual(app.buttons["quickAction"].label, "Check out now")
-        XCTAssertTrue(reveal(app.staticTexts["Project X"].firstMatch, in: app))
-        XCTAssertTrue(reveal(app.staticTexts["Project Y"].firstMatch, in: app))
+        try assertVisibleProjects(["Project X", "Project Y"], in: app)
     }
 
     @MainActor
-    func testPrependBeforeRunningProject() {
+    func testPrependBeforeRunningProject() throws {
         let app = XCUIApplication()
         app.launchArguments = testArguments + ["--ui-projects"]
         app.launchEnvironment["TRACY_UI_JOURNAL"] = UUID().uuidString
@@ -682,8 +706,7 @@ final class TracyUITests: XCTestCase {
         app.buttons["saveSessionAction"].tap()
         XCTAssertTrue(preview.waitForNonExistence(timeout: 10))
         XCTAssertEqual(app.buttons["quickAction"].label, "Check out now")
-        XCTAssertTrue(reveal(app.staticTexts["Project Y"].firstMatch, in: app))
-        XCTAssertTrue(reveal(app.staticTexts["Project X"].firstMatch, in: app))
+        try assertVisibleProjects(["Project Y", "Project X"], in: app)
     }
 
     @MainActor
