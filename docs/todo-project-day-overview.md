@@ -53,3 +53,10 @@ The scheduled sync tried to update its own workflow pin after an unrelated chang
 - [x] Reduce repeated accessibility queries for missing split columns and offscreen project labels. The contrast audits, their negative control and the three project workflows passed on both iPhone and iPad. Each project must be reachable and hittable.
 - [x] Let Xcode select the native UI test destination before boot. A fresh iPad on iOS 27.0 passed the switch-project and light contrast tests from a cold start. Leave the Duo display checks to hosted CI to reduce local exposure to the PosterBoard issue.
 - [ ] Confirm every required job passes on the same PR head. Record the final result on the PR.
+
+## CI reliability and coverage
+
+- [ ] Address the recurring native and screenshot timeouts on standard runners. Verify the supported iPhone and iPad runtime with Xcode 27.1 and retain the Duo runtime and every device profile.
+- [ ] Check that no tests, screenshot scenes or display transitions silently drop out. Keep diagnostics on failure and bound stalled commands.
+- [ ] Audit feature coverage across the web, API and iOS. Add regression tests for gaps and exercise the full suites.
+- [ ] Run the local checks, push to PR #39 and verify all expected checks against the new commit. Record the run and any remaining limitations in the PR.
