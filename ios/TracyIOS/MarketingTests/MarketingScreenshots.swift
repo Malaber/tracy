@@ -92,15 +92,33 @@ final class MarketingScreenshots: XCTestCase {
                 scrollToday(up: true)
             }
             app.buttons["editToday"].tap()
-            let notes = app.textFields["entryNotes"]
             let form = app.collectionViews["entryForm"]
-            for _ in 0..<8 {
-                if notes.exists && notes.isHittable { break }
-                form.swipeUp()
+            // SwiftUI can expose this multiline control as either a text field
+            // or text view when the sheet moves between displays.
+            func revealNotes() throws -> XCUIElement {
+                for step in 0...8 {
+                    let inputs = form.textFields.allElementsBoundByIndex + form.textViews.allElementsBoundByIndex
+                    if let notes = inputs.first(where: { $0.identifier == "entryNotes" && $0.isHittable }) {
+                        return notes
+                    }
+                    if step < 8 { form.swipeUp() }
+                }
+                throw NSError(domain: "MarketingScreenshots", code: 1,
+                              userInfo: [NSLocalizedDescriptionKey: "Notes is not reachable in the entry editor"])
             }
+            let notes = try revealNotes()
             XCTAssertTrue(notes.isHittable)
             notes.tap()
             notes.typeText("Duo transition draft")
+            // Finish keyboard dismissal on the current panel before changing
+            // displays. Otherwise the keyboard can cover Notes after folding.
+            let hideKeyboard = app.buttons["hideNotesKeyboard"]
+            XCTAssertTrue(hideKeyboard.waitForExistence(timeout: 5))
+            hideKeyboard.tap()
+            XCTAssertTrue(hideKeyboard.waitForNonExistence(timeout: 5))
+            XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 10))
+            let draft = try revealNotes()
+            XCTAssertTrue((draft.value as? String)?.contains("Duo transition draft") == true)
             let config = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "capture-port", withExtension: "txt"))
             let port = try String(contentsOf: config, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
             for (index, angle) in [0, 180, 90, 180, 0, 180].enumerated() {
@@ -117,12 +135,9 @@ final class MarketingScreenshots: XCTestCase {
                 XCTAssertTrue(app.buttons["saveEntry"].waitForExistence(timeout: 10))
                 // Form rows are virtualized. Folding can move Notes outside
                 // the visible viewport, so reveal it before reading its value.
-                for _ in 0..<8 {
-                    if notes.exists && notes.isHittable { break }
-                    form.swipeUp()
-                }
-                XCTAssertTrue(notes.isHittable)
-                XCTAssertTrue((notes.value as? String)?.contains("Duo transition draft") == true)
+                let visibleNotes = try revealNotes()
+                XCTAssertTrue(visibleNotes.isHittable)
+                XCTAssertTrue((visibleNotes.value as? String)?.contains("Duo transition draft") == true)
                 let imageURL = try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/pose-image/\(angle)"))
                 let (imageData, imageResponse) = try await URLSession.shared.data(from: imageURL)
                 XCTAssertEqual((imageResponse as? HTTPURLResponse)?.statusCode, 200)

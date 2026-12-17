@@ -6,6 +6,7 @@ struct EntryEditor: View {
     @Environment(\.dismiss) private var dismiss
     let entry: WorkEntry
     @State private var draft: EntryPayload
+    @FocusState private var editingNotes: Bool
     @State private var confirmDiscard = false
     @State private var bookings: [EditableBooking]
     @State private var breakIDs: [UUID]
@@ -175,6 +176,7 @@ struct EntryEditor: View {
                 }
                 Section("Notes") {
                     TextField("What would you like to remember?", text: $draft.notes, axis: .vertical)
+                        .focused($editingNotes)
                         .lineLimit(3...8).accessibilityIdentifier("entryNotes")
                     Text("\(draft.notes.count) / 2,000").font(.caption).foregroundStyle(.secondary)
                 }
@@ -192,6 +194,12 @@ struct EntryEditor: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel", systemImage: "xmark") { if changed { confirmDiscard = true } else { dismiss() } }
+                }
+                if editingNotes {
+                    ToolbarItem(placement: .primaryAction) {
+                        Button("Hide keyboard", systemImage: "keyboard.chevron.compact.down") { editingNotes = false }
+                            .accessibilityIdentifier("hideNotesKeyboard")
+                    }
                 }
                 ToolbarItem(placement: .editorConfirmation) {
                     Button("Save", systemImage: "checkmark") {

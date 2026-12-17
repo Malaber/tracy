@@ -382,6 +382,13 @@ final class TracyUITests: XCTestCase {
         let notes = try XCTUnwrap(notesField, "Notes control did not become visible inside the editor")
         notes.tap()
         notes.typeText("Offline project notes")
+        let hideKeyboard = app.buttons["hideNotesKeyboard"]
+        XCTAssertTrue(hideKeyboard.waitForExistence(timeout: 5))
+        hideKeyboard.tap()
+        XCTAssertTrue(hideKeyboard.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 10))
+        let draft = try XCTUnwrap(visibleNotes(), "Notes should stay visible after hiding the keyboard")
+        XCTAssertTrue((draft.value as? String)?.contains("Offline project notes") == true)
         app.buttons["saveEntry"].tap()
         XCTAssertTrue(form.waitForNonExistence(timeout: 10))
         XCTAssertTrue(self.reveal(app.staticTexts["Offline project notes"], in: app))
