@@ -188,8 +188,11 @@ was accepted.
 Capture each device profile in its own matrix job with
 `inv capture-ios-screenshots --device=iphone-duo-inner` (or the other profile names).
 A combined four-device run exceeded the hosted runner's 45-minute job limit even
-though its first three profiles completed. Each device now has a 25-minute capture
-step inside a 35-minute job, leaving time to upload diagnostics after a step timeout.
+though its first three profiles completed. A cold iPhone simulator took almost
+24 minutes to reach the first scene. Each device now has a 35-minute capture
+step inside a 44-minute job, leaving time to upload diagnostics after a step timeout.
+Build only the arm64 test runner and use its generated `.xctestrun` file so that
+Xcode does not need to resolve the project again with a running simulator.
 The final artifact requires all four successful device archives; filenames include
 the profile so parallel downloads cannot overwrite each other. The release workflow
 continues to consume `tracy-app-store-screenshots`, containing four ZIPs.

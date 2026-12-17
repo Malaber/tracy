@@ -80,6 +80,7 @@ def xcodebuild(log_path, *arguments, test_run=None):
             "TracyMarketing",
             "-derivedDataPath",
             str(DERIVED_DATA),
+            "ARCHS=arm64",
             "CODE_SIGNING_ALLOWED=NO",
         ]
     )
@@ -259,7 +260,7 @@ def main():
         "generic/platform=iOS Simulator",
         "build-for-testing",
     )
-    test_runs = list((DERIVED_DATA / "Build/Products").glob("TracyMarketing_*.xctestrun"))
+    test_runs = list((DERIVED_DATA / "Build/Products").glob("TracyMarketing_*-arm64.xctestrun"))
     if len(test_runs) != 1:
         raise RuntimeError(f"Expected one TracyMarketing test run, found {test_runs}")
     manifest = {

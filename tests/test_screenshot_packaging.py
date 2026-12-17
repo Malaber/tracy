@@ -35,6 +35,7 @@ def test_capture_launch_uses_prebuilt_test_run(tmp_path, monkeypatch):
     module.xcodebuild(tmp_path / "test.log", "test-without-building", test_run=test_run)
     build, launch = commands
     assert build[build.index("-scheme") + 1] == "TracyMarketing"
+    assert "ARCHS=arm64" in build
     assert "-xctestrun" not in build
     assert launch[launch.index("-xctestrun") + 1] == str(test_run)
     assert "-project" not in launch and "-scheme" not in launch
