@@ -345,13 +345,14 @@ def main():
                     "test-without-building",
                     test_run=test_runs[0],
                 )
-                print(f"Captured {family}, shutting down the simulator", flush=True)
-                run("xcrun", "simctl", "shutdown", identifier, timeout=180)
             finally:
                 record_host_resources(resource_log)
                 if capture_server:
                     capture_server.shutdown()
                     capture_server.server_close()
+                # Xcode can already have shut the device down. Delete handles
+                # both states, whereas an extra shutdown fails on a stopped one.
+                print(f"Removing the temporary {family} simulator", flush=True)
                 run("xcrun", "simctl", "delete", identifier, timeout=180)
 
             # The xcresult contains every PNG. Release simulator resources

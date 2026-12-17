@@ -269,9 +269,10 @@ and redundant automatic attachments while retaining the deliverable and assertio
 See [XcodeGen test-action settings](https://github.com/yonaskolb/XcodeGen/blob/master/Docs/ProjectSpec.md#test-action).
 
 `host-resources.log` records RAM, CPUs, virtual-memory counters and memory pressure
-before build, when the simulator is ready and during cleanup. Shut down the dedicated
+before build, when the simulator is ready and during cleanup. Delete the dedicated
 simulator before exporting the test attachments and decoding the full-resolution
-images. CI uploads the resource measurements with build logs. Native screenshot
+images. A separate shutdown command can fail if Xcode already stopped the device.
+CI uploads the resource measurements with build logs. Native screenshot
 commands retain their 45-second deadline. If standard-host captures still fail,
 isolate scene groups and measure resource usage before considering any paid option;
 never change the cost policy as an automatic workaround.
