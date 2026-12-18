@@ -17,9 +17,24 @@ class TracyUIFixture: XCTestCase {
     // Persistence checks also require an observed process exit before relaunch.
     @MainActor
     func launch(_ app: XCUIApplication, restarting: Bool = false) {
+        // SpringBoard can report foreground while XCTest still considers
+        // Tracy active. Ask for Home and wait for the target's state update
+        // before launch() tries to terminate the previous fixture.
+        if app.state == .runningForeground {
+            XCUIDevice.shared.press(.home)
+        }
         let home = XCUIApplication(bundleIdentifier: "com.apple.springboard")
         home.activate()
         XCTAssertTrue(home.wait(for: .runningForeground, timeout: 15))
+        let inactive: [XCUIApplication.State] = [.runningBackground, .runningBackgroundSuspended, .notRunning]
+        if !inactive.contains(app.state) {
+            let predicate = NSPredicate(format: "state IN %@", inactive.map(\.rawValue) as NSArray)
+            let backgrounded = XCTNSPredicateExpectation(predicate: predicate, object: app)
+            guard XCTWaiter.wait(for: [backgrounded], timeout: 90) == .completed else {
+                XCTFail("Tracy did not leave the foreground before launching the next fixture (state \(app.state)).")
+                return
+            }
+        }
         if restarting {
             app.terminate()
             XCTAssertTrue(app.wait(for: .notRunning, timeout: 15))

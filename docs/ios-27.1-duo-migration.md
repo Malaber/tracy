@@ -177,9 +177,12 @@ do not suppress termination errors or retry failed audits into passing results.
 The CI job removes its dedicated simulator after the suite.
 
 The full UI suite boots and installs the app before the first launch, with a
-separate deadline for simulator readiness. Between fixtures activate SpringBoard
-explicitly and wait for it to become foreground. The Home-button event alone
-does not reliably change Duo foreground state. For persistence tests, wait for
+separate deadline for simulator readiness. Return to Home when Tracy is still
+in the foreground. Activate SpringBoard explicitly and wait for both SpringBoard
+to enter the foreground and Tracy to leave it. XCTest can report the two state
+changes several seconds apart. Starting a new launch while the previous app
+still reports foreground can make XCTest lose its exit notification. The
+simulator reboots before the separate audit suite. For persistence tests, wait for
 editor dismissal and require the previous app process to stop before relaunch.
 After relaunch, wait for visible app content before querying
 navigation. Prefer typed queries over whole-tree `.any` lookups. For multiline
