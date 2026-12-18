@@ -488,14 +488,29 @@ final class TracyUITests: TracyUIFixture {
         selectOption("Prepend time")
         selectOption("Check out at a different time")
         launch(app, restarting: true)
-        XCTAssertTrue(reveal(app.buttons["quickAction"], in: app))
-        XCTAssertEqual(app.buttons["quickAction"].label, "Check in again")
+        XCTAssertTrue(app.staticTexts["heroBillable"].waitForExistence(timeout: 15))
         // 08:00–08:30 Y, 08:30–18:00 X less the 30-minute automatic break.
-        let disclosure = app.buttons["projectTimeBreakdown"]
-        XCTAssertTrue(reveal(disclosure, in: app))
-        disclosure.tap()
         let lists = app.collectionViews.allElementsBoundByIndex
         let details = try XCTUnwrap(lists.first { $0.identifier == "todayDetails" } ?? lists.first)
+        // On compact Duo a full swipe to Quick Action can leave the disclosure
+        // under the navigation bar. Tapping there scrolls back to the date.
+        // Bring the disclosure and the two rows below it into the same viewport.
+        let disclosure = details.buttons["projectTimeBreakdown"]
+        let viewport = details.frame
+        let top = viewport.minY + 120
+        let bottom = viewport.maxY - 220
+        for _ in 0..<8 {
+            let frame = disclosure.exists ? disclosure.frame : nil
+            if let frame, frame.minY >= top, frame.maxY <= bottom, disclosure.isHittable { break }
+            let up = (frame?.minY ?? bottom) >= top
+            let start = details.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: up ? 0.65 : 0.4))
+            let end = details.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: up ? 0.4 : 0.65))
+            start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.2)
+        }
+        XCTAssertTrue(disclosure.isHittable)
+        XCTAssertGreaterThanOrEqual(disclosure.frame.minY, top)
+        XCTAssertLessThanOrEqual(disclosure.frame.maxY, bottom)
+        disclosure.tap()
         func projectRows() throws -> [[String]] {
             func values(_ node: any XCUIElementSnapshot) -> [String] {
                 let text = [node.label, node.value as? String ?? ""]
@@ -513,7 +528,12 @@ final class TracyUITests: TracyUIFixture {
                           "Expected \(project) with \(duration) in \(rows)")
         }
         disclosure.tap()
-        XCTAssertFalse(try projectRows().contains { $0.contains("Project Y") && $0.contains("0h 30m") })
+        XCTAssertTrue(disclosure.isHittable)
+        let collapsedRows = try projectRows()
+        XCTAssertFalse(collapsedRows.contains { $0.contains("Project X") && $0.contains("9h 0m") })
+        XCTAssertFalse(collapsedRows.contains { $0.contains("Project Y") && $0.contains("0h 30m") })
+        XCTAssertTrue(reveal(app.buttons["quickAction"], in: app))
+        XCTAssertEqual(app.buttons["quickAction"].label, "Check in again")
     }
 
     @MainActor
