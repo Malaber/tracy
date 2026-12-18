@@ -30,7 +30,7 @@ class TracyUIFixture: XCTestCase {
 
 final class TracyUITests: TracyUIFixture {
     @MainActor
-    private func reveal(_ element: XCUIElement, in app: XCUIApplication) -> Bool {
+    private func reveal(_ element: XCUIElement, in app: XCUIApplication, towardTop: Bool = false) -> Bool {
         if element.waitForExistence(timeout: 3) && element.isHittable { return true }
         // Enumerate existing lists once instead of resolving firstMatch for a
         // split-column identifier absent on compact Duo. Missing firstMatch
@@ -38,13 +38,11 @@ final class TracyUITests: TracyUIFixture {
         let lists = app.collectionViews.allElementsBoundByIndex
         let surfaces = lists.isEmpty ? [app] : lists
         for surface in surfaces {
-            for _ in 0..<8 {
-                if element.exists && element.isHittable { return true }
-                surface.swipeUp()
-            }
-            for _ in 0..<8 {
-                if element.exists && element.isHittable { return true }
-                surface.swipeDown()
+            for scrollToTop in [towardTop, !towardTop] {
+                for _ in 0..<8 {
+                    if element.exists && element.isHittable { return true }
+                    if scrollToTop { surface.swipeDown() } else { surface.swipeUp() }
+                }
             }
         }
         return element.exists && element.isHittable
@@ -220,7 +218,7 @@ final class TracyUITests: TracyUIFixture {
         remove.tap()
         XCTAssertTrue(remove.waitForNonExistence(timeout: 5))
         app.buttons["saveEntry"].tap()
-        XCTAssertTrue(self.reveal(app.staticTexts["heroBreaks"], in: app))
+        XCTAssertTrue(self.reveal(app.staticTexts["heroBreaks"], in: app, towardTop: true))
         XCTAssertEqual(app.staticTexts["heroBreaks"].label, "0h 0m breaks deducted")
         relaunchPersistedEntry()
         XCTAssertTrue(self.reveal(app.buttons["editToday"], in: app))
@@ -253,7 +251,14 @@ final class TracyUITests: TracyUIFixture {
         let duration = form.steppers["breakDuration1"]
         reveal(duration)
         XCTAssertEqual(duration.value as? String, "30 minutes")
-        for _ in 0..<30 { duration.buttons["breakDuration1-Decrement"].tap() }
+        // Send the same taps in batches. Each separate XCTest query resolves
+        // the whole form, takes a snapshot and waits for the UI to settle.
+        let decrement = duration.buttons["breakDuration1-Decrement"]
+        for remaining in [20, 10] {
+            decrement.tap(withNumberOfTaps: 10, numberOfTouches: 1)
+            XCTAssertEqual(duration.value as? String, "\(remaining) minutes")
+        }
+        decrement.tap(withNumberOfTaps: 10, numberOfTouches: 1)
         XCTAssertTrue(app.buttons["Remove break"].waitForExistence(timeout: 3))
         let popover = app.popovers.containing(.button, identifier: "Remove break").firstMatch
         if popover.exists {
@@ -276,7 +281,7 @@ final class TracyUITests: TracyUIFixture {
         app.buttons["Remove break"].tap()
         XCTAssertTrue(remove.waitForNonExistence(timeout: 5))
         app.buttons["saveEntry"].tap()
-        XCTAssertTrue(self.reveal(app.staticTexts["heroBreaks"], in: app))
+        XCTAssertTrue(self.reveal(app.staticTexts["heroBreaks"], in: app, towardTop: true))
         XCTAssertEqual(app.staticTexts["heroBreaks"].label, "0h 0m breaks deducted")
         relaunchPersistedEntry()
         XCTAssertTrue(self.reveal(app.buttons["editToday"], in: app))
