@@ -175,6 +175,16 @@ def package_device(export, destination, dimensions):
     return [found[scene] for scene in SCENES]
 
 
+def prepare_simulator(identifier):
+    """Keep first-boot migration and app installation outside XCTest's launch deadline."""
+    app = DERIVED_DATA / "Build/Products/Debug-iphonesimulator/Tracy.app"
+    print(f"Waiting for simulator {identifier} to finish booting", flush=True)
+    run("xcrun", "simctl", "bootstatus", identifier, "-b", timeout=480)
+    print(f"Installing Tracy on {identifier}", flush=True)
+    run("xcrun", "simctl", "install", identifier, str(app), timeout=360)
+    run("xcrun", "simctl", "get_app_container", identifier, "de.malaber.tracy", "app")
+
+
 def set_status_bar(identifier):
     run(
         "xcrun",
@@ -362,12 +372,8 @@ def main():
                 values = plistlib.loads(preferences.read_bytes()) if preferences.exists() else {}
                 values.update(AppleLanguages=["en"], AppleLocale="en_US")
                 preferences.write_bytes(plistlib.dumps(values))
-                # Only Duo needs the hinge set before Xcode launches the test.
-                # Let Xcode boot ordinary devices, as in the native UI suite.
+                prepare_simulator(identifier)
                 if "duo" in family:
-                    print(f"Booting {family}", flush=True)
-                    run("xcrun", "simctl", "boot", identifier)
-                    run("xcrun", "simctl", "bootstatus", identifier, "-b", timeout=480)
                     run("xcrun", "simctl", "ui", identifier, "appearance", "light")
                     run(
                         "xcrun",

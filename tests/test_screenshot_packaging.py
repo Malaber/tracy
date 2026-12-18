@@ -20,6 +20,19 @@ def test_screenshot_jobs_install_only_the_runtime_the_device_uses():
         assert f"- device: {family}\n            runtime: '{version}'" in workflow
 
 
+def test_capture_waits_for_boot_and_preinstalls_on_selected_device(tmp_path, monkeypatch):
+    commands = []
+    monkeypatch.setattr(module, "DERIVED_DATA", tmp_path)
+    monkeypatch.setattr(module, "run", lambda *args, **kwargs: commands.append(args))
+    module.prepare_simulator("isolated")
+    app = tmp_path / "Build/Products/Debug-iphonesimulator/Tracy.app"
+    assert commands == [
+        ("xcrun", "simctl", "bootstatus", "isolated", "-b"),
+        ("xcrun", "simctl", "install", "isolated", str(app)),
+        ("xcrun", "simctl", "get_app_container", "isolated", "de.malaber.tracy", "app"),
+    ]
+
+
 def test_capture_launch_uses_prebuilt_test_run(tmp_path, monkeypatch):
     from subprocess import CompletedProcess
 

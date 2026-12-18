@@ -127,7 +127,8 @@ For every profile, a temporary localhost server runs `simctl io screenshot`
 exactly when the UI test requests each scene. The test waits
 for that PNG and attaches its original bytes. The ephemeral port is injected
 into the test bundle only; neither server nor capture code ships in the app.
-For single-launch iPhone and iPad captures, let Xcode boot the cold simulator.
+Before each capture run, wait for the dedicated simulator to finish booting,
+install the prebuilt Tracy app and verify its container before launching XCTest.
 The first scene sets the status bar after app launch. All ten scenes use the
 same capture bridge on the primary display. The host logs each frame and
 checks the full-resolution images after releasing simulator resources.
