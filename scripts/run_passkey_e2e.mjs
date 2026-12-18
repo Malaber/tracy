@@ -81,6 +81,8 @@ async function main() {
       page.locator('[data-passkey-register] button[type="submit"]').click(),
     ]);
     await page.getByRole("heading", { name: "Track your working day" }).waitFor();
+    await page.locator("#saveStatus").filter({ hasText: "Ready — changes save automatically" }).waitFor();
+    const waitForSavedDay = () => page.locator("#saveStatus").filter({ hasText: "All changes saved" }).waitFor();
 
     assert.equal(await page.locator('meta[name="apple-itunes-app"]').getAttribute("content"), "app-id=6817695924");
 
@@ -247,6 +249,7 @@ async function main() {
     assert.equal(await page.locator(`#defaultProject option[value="${designID}"]`).count(), 0);
     await page.locator("#closeProjects").click();
     await page.reload();
+    await waitForSavedDay();
     await page.locator("#projectTimeBreakdown summary").click();
     assert.equal(await rows.filter({ hasText: "Design" }).locator("strong").textContent(), "1 h 38 min");
     await page.locator("#manageProjects").click();
@@ -340,7 +343,22 @@ async function main() {
     await page.locator("#roundingMinutes").selectOption("5");
     await page.getByRole("button", { name: "Save settings" }).click();
     await page.locator("#settingsDialog").waitFor({ state: "hidden" });
-    await page.reload();
+    // Hold the real preferences request until the header renders. A fast runner
+    // can otherwise click the visible gear before its handler is installed.
+    const preferences = Promise.withResolvers();
+    await page.route("**/api/v1/preferences", async route => {
+      await preferences.promise;
+      await route.continue();
+    }, { times: 1 });
+    try {
+      await page.reload();
+      assert(await page.locator("#settingsButton").isDisabled());
+      assert(await page.locator("#mobileSettingsButton").isDisabled());
+    } finally {
+      preferences.resolve();
+    }
+    await waitForSavedDay();
+    assert(await page.locator("#mobileSettingsButton").isEnabled());
     await page.locator("#settingsButton").click();
     await page.locator("#settingsDialog").waitFor();
     assert.equal(await page.locator("#federalState").inputValue(), "NW");

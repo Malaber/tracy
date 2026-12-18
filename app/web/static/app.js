@@ -1466,8 +1466,11 @@ async function initialize() {
       byId("vacationDialog").close();
     });
   });
-  byId("settingsButton").addEventListener("click", openSettings);
-  byId("mobileSettingsButton").addEventListener("click", openSettings);
+  for (const id of ["settingsButton", "mobileSettingsButton"]) {
+    const button = byId(id);
+    button.addEventListener("click", openSettings);
+    button.disabled = false;
+  }
   byId("settingsForm").addEventListener("submit", saveSettings);
   byId("settingsDialog").querySelector(".close-modal").addEventListener("click", () => byId("settingsDialog").close());
   byId("deleteDialog").querySelector(".close-delete").addEventListener("click", () => byId("deleteDialog").close());
