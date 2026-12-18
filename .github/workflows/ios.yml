@@ -73,7 +73,11 @@ jobs:
         run: |
           set -o pipefail
           device_id="${{ steps.simulator.outputs.id }}"
-          .venv/bin/inv check-ios-ui --prebuilt --destination="platform=iOS Simulator,id=$device_id" 2>&1 | tee e2e-artifacts/ui-tests.log
+          # End the interaction runner before starting Apple's audit service.
+          for suite in TracyUITests TracyAccessibilityTests; do
+            .venv/bin/inv check-ios-ui --prebuilt --destination="platform=iOS Simulator,id=$device_id" \
+              --only="TracyUITests/$suite" 2>&1 | tee -a e2e-artifacts/ui-tests.log
+          done
           python3 scripts/verify_ios_results.py --device-id "$device_id" --build "$IOS_RUNTIME_BUILD" \
             e2e-artifacts/ios-derived-data/Logs/Test/Tracy-*.xcresult
       - name: Remove isolated simulator

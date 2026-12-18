@@ -28,8 +28,8 @@ def report(monkeypatch):
 
 
 def verify():
-    results.verify_result(
-        "tests.xcresult",
+    results.verify_results(
+        ["tests.xcresult"],
         "24B8117",
         "ab",
         {"testBooking", "testContrastAuditRejectsVisibleLowContrast"},
@@ -42,6 +42,22 @@ def test_full_ui_suite_includes_project_review_and_accessibility_control(report)
         "testContrastAuditRejectsVisibleLowContrast",
     } <= results.ui_tests()
     verify()
+
+
+def test_split_results_require_complete_disjoint_cases_on_same_simulator(report, monkeypatch):
+    cases = report["testNodes"][0]["children"]
+    expected = {"testBooking", "testContrastAuditRejectsVisibleLowContrast"}
+
+    def read(command, **kwargs):
+        name = command[-1]
+        selected = {"ui": cases[:1], "audit": cases[1:], "empty": []}
+        return json.dumps({**report, "testNodes": selected[name]})
+
+    monkeypatch.setattr(results.subprocess, "check_output", read)
+    results.verify_results(["ui", "audit"], "24B8117", "AB", expected)
+    for bundles in (["ui"], ["audit", "ui", "audit"], ["ui", "empty", "audit"]):
+        with pytest.raises(ValueError):
+            results.verify_results(bundles, "24B8117", "AB", expected)
 
 
 @pytest.mark.parametrize(

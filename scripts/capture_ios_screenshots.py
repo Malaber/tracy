@@ -17,7 +17,7 @@ import zipfile
 from PIL import Image, ImageStat
 
 from ensure_ios_runtimes import RUNTIMES, runtime_path
-from verify_ios_results import verify_result
+from verify_ios_results import verify_results
 
 ROOT = Path(__file__).resolve().parents[1]
 IOS = ROOT / "ios/TracyIOS"
@@ -403,7 +403,7 @@ def main():
             # The xcresult contains every PNG. Release simulator resources
             # before decoding and validating full-resolution iPad images.
             print(f"Exporting and validating {family}", flush=True)
-            verify_result(result, RUNTIMES[version], identifier, {test})
+            verify_results([result], RUNTIMES[version], identifier, {test})
             export = stage / f"{family}-attachments"
             run(
                 "xcrun",

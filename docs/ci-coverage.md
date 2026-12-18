@@ -39,13 +39,17 @@ trap 'xcrun simctl delete "$device"' EXIT
 xcrun simctl bootstatus "$device" -b
 xcrun simctl install "$device" e2e-artifacts/ios-derived-data/Build/Products/Debug-iphonesimulator/Tracy.app
 xcrun simctl get_app_container "$device" de.malaber.tracy app
-.venv/bin/inv check-ios-ui --prebuilt --destination="platform=iOS Simulator,id=$device"
+for suite in TracyUITests TracyAccessibilityTests; do
+  .venv/bin/inv check-ios-ui --prebuilt --destination="platform=iOS Simulator,id=$device" \
+    --only="TracyUITests/$suite"
+done
 python3 scripts/verify_ios_results.py --device-id "$device" --build 24B8117 \
   e2e-artifacts/ios-derived-data/Logs/Test/Tracy-*.xcresult
 ```
 
-The verifier requires a single result bundle. In an existing checkout, pass
-the exact path printed by Xcode. Every UI test must run once on the selected
+The interaction suite finishes before the accessibility audits start in a
+separate XCTest process. In an existing checkout, pass only the two result
+paths printed by Xcode for this run. Every UI test must run once on the selected
 simulator. Only the deliberately low-contrast fixture must produce an expected
 failure. CI keeps the test log and result bundle for diagnosis. Inspect the
 first failing action and device metadata before changing a deadline.
