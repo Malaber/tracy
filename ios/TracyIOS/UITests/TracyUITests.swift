@@ -12,6 +12,21 @@ final class TracyUITests: XCTestCase {
         ]
     }
 
+    // Background the previous fixture before launch() replaces it. Terminating
+    // a foreground app can stall while SpringBoard detaches its AX session.
+    // Persistence checks also require an observed process exit before relaunch.
+    @MainActor
+    private func launch(_ app: XCUIApplication, restarting: Bool = false) {
+        let home = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        home.activate()
+        XCTAssertTrue(home.wait(for: .runningForeground, timeout: 15))
+        if restarting {
+            app.terminate()
+            XCTAssertTrue(app.wait(for: .notRunning, timeout: 15))
+        }
+        app.launch()
+    }
+
     @MainActor
     private func reveal(_ element: XCUIElement, in app: XCUIApplication) -> Bool {
         if element.waitForExistence(timeout: 3) && element.isHittable { return true }
@@ -37,7 +52,7 @@ final class TracyUITests: XCTestCase {
     func testExpiredAuthenticationIsVisibleAcrossTabs() {
         let app = XCUIApplication()
         app.launchArguments = testArguments + ["--ui-expired-auth"]
-        app.launch()
+        launch(app)
         XCTAssertTrue(app.buttons["Sign in"].waitForExistence(timeout: 15))
         XCTAssertTrue(app.staticTexts["Sign in again to sync"].exists)
         let tabs = app.buttons.matching(identifier: "Settings").allElementsBoundByIndex
@@ -55,7 +70,7 @@ final class TracyUITests: XCTestCase {
     func testEmptyDayHierarchy() {
         let app = XCUIApplication()
         app.launchArguments = testArguments + ["--ui-empty-day"]
-        app.launch()
+        launch(app)
         XCTAssertTrue(self.reveal(app.staticTexts["No entries yet"], in: app))
         XCTAssertTrue(self.reveal(app.buttons["quickAction"], in: app))
         XCTAssertEqual(app.buttons["quickAction"].label, "Check in now")
@@ -66,7 +81,7 @@ final class TracyUITests: XCTestCase {
     func testCompletedDayHierarchy() {
         let app = XCUIApplication()
         app.launchArguments = testArguments + ["--ui-completed-day"]
-        app.launch()
+        launch(app)
         XCTAssertTrue(app.staticTexts["workingStatus"].waitForExistence(timeout: 15))
         XCTAssertTrue(app.staticTexts["heroBreaks"].label.contains("0h 30m"))
         XCTAssertTrue(self.reveal(app.staticTexts["Goal exceeded by 1h 0m"], in: app))
@@ -82,7 +97,7 @@ final class TracyUITests: XCTestCase {
     func testMonthForecastAppearsOnlyForMonth() {
         let app = XCUIApplication()
         app.launchArguments = testArguments
-        app.launch()
+        launch(app)
         XCTAssertTrue(app.buttons["Statistics"].firstMatch.waitForExistence(timeout: 15))
         app.buttons["Statistics"].firstMatch.tap()
         let forecast = app.staticTexts["monthForecastTotal"]
@@ -168,7 +183,7 @@ final class TracyUITests: XCTestCase {
     func testClippingMeasurementRejectsTruncation() {
         let app = XCUIApplication()
         app.launchArguments = testArguments + ["--ui-layout-checks", "--ui-clipping-negative-control"]
-        app.launch()
+        launch(app)
         let text = app.descendants(matching: .any).matching(identifier: "layout.negative").firstMatch
         guard text.waitForExistence(timeout: 15) else {
             XCTFail("Missing clipping negative control. \(app.debugDescription)")
@@ -190,7 +205,7 @@ final class TracyUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = testArguments + ["--ui-layout-checks", "-appearance", appearance]
         if largeText { app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"] }
-        app.launch()
+        launch(app)
         // The layout probe exposes a custom accessibility element.
         let billable = app.descendants(matching: .any).matching(identifier: "heroBillable").element
         XCTAssertTrue(billable.waitForExistence(timeout: 15))
@@ -225,7 +240,7 @@ final class TracyUITests: XCTestCase {
         // Launch directly in the audited appearance, without a live scheme transition.
         app.launchArguments = testArguments + ["-appearance", appearance]
         if negativeControl { app.launchArguments.append("--ui-contrast-negative-control") }
-        app.launch()
+        launch(app)
         XCTAssertTrue(app.staticTexts["heroBillable"].waitForExistence(timeout: 15))
         // Application screenshots resolve an accessibility snapshot. After an audit the
         // hosted iPad service can stop answering those queries. Screen capture does not
@@ -346,8 +361,7 @@ final class TracyUITests: XCTestCase {
             gestures.append((surfaceID, target.frame.midY > bounds.midY))
             // A second audit in one automation session can time out in Apple's
             // service. Recreate the same deterministic fixture and replay scrolling.
-            app.terminate()
-            app.launch()
+            launch(app, restarting: true)
             XCTAssertTrue(app.staticTexts["heroBillable"].waitForExistence(timeout: 15))
             for (identifier, upward) in gestures {
                 let surface = identifier.isEmpty ? app : app.collectionViews[identifier]
@@ -369,7 +383,7 @@ final class TracyUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = testArguments
         app.launchEnvironment["TRACY_UI_JOURNAL"] = UUID().uuidString
-        app.launch()
+        launch(app)
         XCTAssertTrue(self.reveal(app.buttons["editToday"], in: app))
         app.buttons["editToday"].tap()
         let form = app.collectionViews["entryForm"]
@@ -406,8 +420,7 @@ final class TracyUITests: XCTestCase {
             app.swipeUp()
         }
         XCTAssertTrue(app.staticTexts["1 day waiting to sync"].exists)
-        app.terminate()
-        app.launch()
+        launch(app, restarting: true)
         XCTAssertTrue(self.reveal(app.staticTexts["Offline project notes"], in: app))
         for _ in 0..<6 {
             if app.staticTexts["1 day waiting to sync"].exists { break }
@@ -423,7 +436,7 @@ final class TracyUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = testArguments
         app.launchEnvironment["TRACY_UI_JOURNAL"] = UUID().uuidString
-        app.launch()
+        launch(app)
         XCTAssertTrue(app.staticTexts["heroBillable"].waitForExistence(timeout: 15))
         XCTAssertTrue(app.staticTexts["heroBreaks"].label.contains("breaks deducted"))
         app.buttons["quickAction"].tap()
@@ -447,17 +460,10 @@ final class TracyUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = testArguments
         app.launchEnvironment["TRACY_UI_JOURNAL"] = UUID().uuidString
-        app.launch()
+        launch(app)
         func relaunchPersistedEntry() {
-            // Finish the sheet transition before ending the process. Backgrounding
-            // lets SpringBoard detach its accessibility session before termination.
             XCTAssertTrue(app.buttons["saveEntry"].waitForNonExistence(timeout: 10))
-            let home = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-            home.activate()
-            XCTAssertTrue(home.wait(for: .runningForeground, timeout: 10))
-            app.terminate()
-            XCTAssertTrue(app.wait(for: .notRunning, timeout: 10))
-            app.launch()
+            launch(app, restarting: true)
             XCTAssertTrue(app.staticTexts["heroBillable"].waitForExistence(timeout: 15))
         }
         XCTAssertTrue(app.staticTexts["heroBillable"].waitForExistence(timeout: 15))
@@ -548,7 +554,7 @@ final class TracyUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = testArguments + ["--ui-projects"]
         app.launchEnvironment["TRACY_UI_JOURNAL"] = UUID().uuidString
-        app.launch()
+        launch(app)
         XCTAssertTrue(self.reveal(app.buttons["editToday"], in: app))
         app.buttons["editToday"].tap()
         let form = app.collectionViews["entryForm"]
@@ -561,8 +567,8 @@ final class TracyUITests: XCTestCase {
         XCTAssertTrue(app.textFields["Booking minutes"].waitForExistence(timeout: 5))
         XCTAssertEqual(app.textFields["Booking minutes"].value as? String, "120")
         app.buttons["saveEntry"].tap()
-        app.terminate()
-        app.launch()
+        XCTAssertTrue(app.buttons["saveEntry"].waitForNonExistence(timeout: 10))
+        launch(app, restarting: true)
         XCTAssertTrue(self.reveal(app.buttons["editToday"], in: app))
         app.buttons["editToday"].tap()
         for _ in 0..<8 {
@@ -587,7 +593,7 @@ final class TracyUITests: XCTestCase {
     func testVacationFromTodayAndEntryEditor() {
         let app = XCUIApplication()
         app.launchArguments = testArguments
-        app.launch()
+        launch(app)
         XCTAssertTrue(app.buttons["manageVacation"].waitForExistence(timeout: 15))
         app.buttons["manageVacation"].tap()
         XCTAssertTrue(app.buttons["saveVacation"].waitForExistence(timeout: 10))
@@ -609,7 +615,7 @@ final class TracyUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = testArguments + ["--ui-notification-checkout"]
         app.launchEnvironment["TRACY_UI_JOURNAL"] = UUID().uuidString
-        app.launch()
+        launch(app)
         XCTAssertTrue(app.buttons["applyActualCheckout"].waitForExistence(timeout: 15))
         app.buttons["applyActualCheckout"].tap()
         app.buttons["saveEntry"].tap()
@@ -643,7 +649,7 @@ final class TracyUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = testArguments + ["--ui-projects", "--ui-sessions"]
         app.launchEnvironment["TRACY_UI_JOURNAL"] = UUID().uuidString
-        app.launch()
+        launch(app)
         XCTAssertTrue(self.reveal(app.buttons["sessionActionOptions"], in: app))
         app.buttons["sessionActionOptions"].tap()
         XCTAssertTrue(app.buttons["saveSessionAction"].waitForExistence(timeout: 10))
@@ -675,7 +681,7 @@ final class TracyUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = testArguments + ["--ui-projects"]
         app.launchEnvironment["TRACY_UI_JOURNAL"] = UUID().uuidString
-        app.launch()
+        launch(app)
         let options = app.buttons["sessionActionOptions"]
         XCTAssertTrue(reveal(options, in: app))
         options.tap()
@@ -698,7 +704,7 @@ final class TracyUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = testArguments + ["--ui-projects"]
         app.launchEnvironment["TRACY_UI_JOURNAL"] = UUID().uuidString
-        app.launch()
+        launch(app)
         let options = app.buttons["sessionActionOptions"]
         XCTAssertTrue(reveal(options, in: app))
         options.tap()
@@ -720,7 +726,7 @@ final class TracyUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = testArguments + ["--ui-projects"]
         app.launchEnvironment["TRACY_UI_JOURNAL"] = UUID().uuidString
-        app.launch()
+        launch(app)
         let options = app.buttons["sessionActionOptions"]
         let save = app.buttons["saveSessionAction"]
         func selectOption(_ title: String) {
@@ -735,8 +741,7 @@ final class TracyUITests: XCTestCase {
         }
         selectOption("Prepend time")
         selectOption("Check out at a different time")
-        app.terminate()
-        app.launch()
+        launch(app, restarting: true)
         XCTAssertTrue(reveal(app.buttons["quickAction"], in: app))
         XCTAssertEqual(app.buttons["quickAction"].label, "Check in again")
         // 08:00–08:30 Y, 08:30–18:00 X less the 30-minute automatic break.
@@ -795,7 +800,7 @@ final class TracyUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = testArguments + ["--ui-projects", "--ui-completed-day"]
         app.launchEnvironment["TRACY_UI_JOURNAL"] = UUID().uuidString
-        app.launch()
+        launch(app)
         XCTAssertTrue(reveal(app.buttons["editToday"], in: app))
         app.buttons["editToday"].tap()
         let addSession = try revealEditorButton("addSession", in: app)
@@ -814,7 +819,7 @@ final class TracyUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = testArguments + ["--ui-projects", "--ui-closed-sessions"]
         app.launchEnvironment["TRACY_UI_JOURNAL"] = UUID().uuidString
-        app.launch()
+        launch(app)
         XCTAssertTrue(self.reveal(app.buttons["editToday"], in: app))
         app.buttons["editToday"].tap()
         XCTAssertTrue(app.staticTexts["Session 1"].waitForExistence(timeout: 10))
@@ -834,7 +839,7 @@ final class TracyUITests: XCTestCase {
             "--ui-testing", "-AppleLanguages", "(en)", "-AppleLocale", "en_US",
             "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL",
         ]
-        app.launch()
+        launch(app)
         XCTAssertTrue(app.buttons["Settings"].firstMatch.waitForExistence(timeout: 10))
         app.buttons["Settings"].firstMatch.tap()
         XCTAssertTrue(app.buttons["appearancePicker"].waitForExistence(timeout: 3))

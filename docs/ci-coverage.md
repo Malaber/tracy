@@ -36,6 +36,9 @@ import sys
 print(runtime_path("27.2", sys.argv[1]))' "$model")
 device=$(xcrun simctl create "Tracy verification" "$model" "$runtime")
 trap 'xcrun simctl delete "$device"' EXIT
+xcrun simctl bootstatus "$device" -b
+xcrun simctl install "$device" e2e-artifacts/ios-derived-data/Build/Products/Debug-iphonesimulator/Tracy.app
+xcrun simctl get_app_container "$device" de.malaber.tracy app
 .venv/bin/inv check-ios-ui --prebuilt --destination="platform=iOS Simulator,id=$device"
 python3 scripts/verify_ios_results.py --device-id "$device" --build 24B8117 \
   e2e-artifacts/ios-derived-data/Logs/Test/Tracy-*.xcresult
