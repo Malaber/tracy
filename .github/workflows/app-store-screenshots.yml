@@ -13,6 +13,9 @@ on:
       - 'scripts/capture_ios_screenshots.py'
       - 'scripts/duo_hinge.m'
       - 'scripts/ensure_ios_runtimes.py'
+      - 'scripts/setup_ios_ci.sh'
+      - 'scripts/verify_ios_results.py'
+      - '.codex/setup.sh'
       - 'tasks.py'
       - '.github/workflows/app-store-screenshots.yml'
       - '.github/workflows/release.yml'
@@ -22,13 +25,22 @@ permissions:
 
 jobs:
   screenshots:
+    name: screenshots (${{ matrix.device }})
     # Cost cap: standard runners only. Do not switch to billed larger runners.
     runs-on: xcode-27
-    timeout-minutes: 35
+    timeout-minutes: 44
     strategy:
       fail-fast: false
       matrix:
-        device: [iphone-6.3, ipad-13, iphone-duo-outer, iphone-duo-inner]
+        include:
+          - device: iphone-6.3
+            runtime: '27.2'
+          - device: ipad-13
+            runtime: '27.2'
+          - device: iphone-duo-outer
+            runtime: '27.1'
+          - device: iphone-duo-inner
+            runtime: '27.1'
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
     steps:
@@ -39,12 +51,14 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: '3.14'
-      - run: python3 scripts/ensure_ios_runtimes.py 27.0 27.1
-      - run: brew install xcodegen
+      - run: bash scripts/setup_ios_ci.sh
+      - run: python3 scripts/ensure_ios_runtimes.py '${{ matrix.runtime }}'
       - run: .codex/setup.sh --ios
       - run: .venv/bin/pip install --retries 0 Pillow==13.0.0
+      # Cold simulator startup and XCTest launch have taken 24 minutes on a
+      # standard runner. Reserve time for the scenes and diagnostic uploads.
       - name: Capture one device
-        timeout-minutes: 25
+        timeout-minutes: 35
         run: .venv/bin/inv capture-ios-screenshots --device=${{ matrix.device }}
       - uses: actions/upload-artifact@v7
         with:

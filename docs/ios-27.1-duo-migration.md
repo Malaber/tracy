@@ -22,29 +22,31 @@ Do not silently fall back to an older Xcode on CI.
 
 ### Keep the runtimes you actually need
 
-SDK version and simulator runtime version are different. The installed iOS 27.1
-runtime supports Duo only. Ordinary iPhone and iPad device types still need the
-27.0 runtime when testing with Xcode 27.1:
+SDK version and simulator runtime version are different. The iOS 27.1
+runtime supports Duo only. Both ordinary device types now support 27.2 under
+Xcode 27.1. The [runner image incident](https://github.com/actions/runner-images/issues/15374)
+describes the iOS 27.0 iPad hangs and missing destinations on image
+`20261216.0451.1`. Build against SDK 27.1 and launch these pinned runtimes.
 
 | Capture profile | Runtime build | Native screenshot pixels |
 | --- | --- | --- |
-| iPhone 18 Pro | iOS 27.0, `24A434` | 1206 × 2622 |
-| iPad Pro 13-inch (M5) | iOS 27.0, `24A434` | 2064 × 2752 |
-| Duo closed, outer screen | iOS 27.1, `24A94232` | 1398 × 2034 |
-| Duo open, inner screen, landscape | iOS 27.1, `24A94232` | 2853 × 2007 |
+| iPhone 18 Pro | iOS 27.2, `24B8117` | 1206 × 2622 |
+| iPad Pro 13-inch (M5) | iOS 27.2, `24B8117` | 2064 × 2752 |
+| Duo closed, outer screen | iOS 27.1, `24A94425` | 1398 × 2034 |
+| Duo open, inner screen, landscape | iOS 27.1, `24A94425` | 2853 × 2007 |
 
 Install the exact runtime builds, then inspect `xcrun simctl list runtimes --json`
 and each runtime's supported device types before deleting older runtimes.
 
 ```sh
-xcodebuild -downloadPlatform iOS -buildVersion 24A434 -architectureVariant arm64
-xcodebuild -downloadPlatform iOS -buildVersion 24A94232 -architectureVariant arm64
+xcodebuild -downloadPlatform iOS -buildVersion 24B8117 -architectureVariant arm64
+xcodebuild -downloadPlatform iOS -buildVersion 24A94425 -architectureVariant arm64
 ```
 
 Delete obsolete archives, downloaded installers and disposable DerivedData only
 after the new installation builds successfully. Preserve signing credentials,
-release archives needed for symbols, and simulator data you still use. Removing
-27.0 just because 27.1 is installed currently breaks iPhone/iPad test coverage.
+release archives needed for symbols, and simulator data you still use. Keep
+the older runtime installed if needed for compatibility checks.
 
 ## Migrate the interface
 
@@ -101,6 +103,20 @@ Tracy's entrypoint:
 ```
 
 The GitHub screenshot workflow includes both Duo displays plus iPhone and iPad.
+For routine local validation, use `.venv/bin/inv capture-ios-screenshots --device=iphone-6.3`
+or `--device=ipad-13` and leave Duo captures to the hosted jobs. A fresh Duo during a local
+iOS 27.1 capture triggered an Apple PosterBoard crash while initializing
+the wallpaper store. The simulator still launched that service with
+`--disabledJob=com.apple.PosterBoard`. Keep crash reporting enabled and compare
+the simulator identifier in a report with the device in the build log.
+
+On the disposable native UI test devices, CI disables PosterBoard through
+the simulator's launchctl after first boot, then reboots and checks the
+override before installing Tracy. During two Duo failures, the renderer used
+2.2–3.3 GB while several wallpaper extensions were running. See the
+[reproduction steps](ci-coverage.md). This cannot prevent a first-boot
+PosterBoard crash. Screenshot jobs still use the standard simulator settings.
+
 Ten scenes cover Today, editing, Recent Days, pending sync, dark mode,
 Statistics, Settings, an empty day, a completed day and the month forecast. Packaging rejects missing,
 duplicate, failed, black or incorrectly sized images and produces opaque PNGs
@@ -114,10 +130,15 @@ The capture script compiles and runs it inside the simulator: 0° for closed,
 180° for open. This helper uses simulator-specific interfaces and must never be
 linked into or shipped with an App Store app. Its failure should fail capture,
 not silently substitute an outer-screen image. XCTest's image API rounds the inner panel's odd dimensions down by one pixel.
-For inner captures, a temporary localhost server runs `simctl io screenshot
---display=primary-1` exactly when the UI test requests each scene. The test waits
+For every profile, a temporary localhost server runs `simctl io screenshot`
+exactly when the UI test requests each scene. The test waits
 for that PNG and attaches its original bytes. The ephemeral port is injected
 into the test bundle only; neither server nor capture code ships in the app.
+Before each capture run, wait for the dedicated simulator to finish booting,
+install the prebuilt Tracy app and verify its container before launching XCTest.
+The first scene sets the status bar after app launch. All ten scenes use the
+same capture bridge on the primary display. The host logs each frame and
+checks the full-resolution images after releasing simulator resources.
 The screenshot packager still requires full native dimensions.
 After a hinge transition, `XCUIScreen.main.screenshot()` can still capture the
 inactive panel and return a black image even while accessibility queries succeed.
@@ -136,7 +157,7 @@ space on the inner display.
 Exercise closed → open → partially folded → closed while editing and while a
 session is running. Check selection, draft, focus, sheets and scroll position.
 Tracy's inner-display capture test also opens an editor during an active session,
-types an unsaved note, and changes the hinge through 0°, 180°, 90°, 180°, and 0°.
+types an unsaved note, and changes the hinge through 0°, 180°, 90°, 180°, 0° and 180°.
 It waits for the real display-size transition, verifies the draft and Save action,
 then saves and checks that the session remains active. Pose evidence is packaged
 under `review/duo-transitions`, separately from the forty App Store scenes.
@@ -162,9 +183,14 @@ termination where persistence or a within-test fixture relaunch is being tested;
 do not suppress termination errors or retry failed audits into passing results.
 The CI job removes its dedicated simulator after the suite.
 
-For persistence tests, wait for editor dismissal before backgrounding and terminating
-the app. Activate SpringBoard explicitly and wait for it to become foreground;
-the Home-button event alone does not reliably change Duo foreground state.
+The full UI suite boots and installs the app before the first launch, with a
+separate deadline for simulator readiness. Return to Home when Tracy is still
+in the foreground. Activate SpringBoard explicitly and wait for both SpringBoard
+to enter the foreground and Tracy to leave it. XCTest can report the two state
+changes several seconds apart. Starting a new launch while the previous app
+still reports foreground can make XCTest lose its exit notification. The
+simulator reboots before the separate audit suite. For persistence tests, wait for
+editor dismissal and require the previous app process to stop before relaunch.
 After relaunch, wait for visible app content before querying
 navigation. Prefer typed queries over whole-tree `.any` lookups. For multiline
 editor fields, enumerate TextField and TextView snapshots scoped to the editor
@@ -188,8 +214,11 @@ was accepted.
 Capture each device profile in its own matrix job with
 `inv capture-ios-screenshots --device=iphone-duo-inner` (or the other profile names).
 A combined four-device run exceeded the hosted runner's 45-minute job limit even
-though its first three profiles completed. Each device now has a 25-minute capture
-step inside a 35-minute job, leaving time to upload diagnostics after a step timeout.
+though its first three profiles completed. A cold iPhone simulator took almost
+24 minutes to reach the first scene. Each device now has a 35-minute capture
+step inside a 44-minute job, leaving time to upload diagnostics after a step timeout.
+Build only the arm64 test runner and use its generated `.xctestrun` file so that
+Xcode does not need to resolve the project again with a running simulator.
 The final artifact requires all four successful device archives; filenames include
 the profile so parallel downloads cannot overwrite each other. The release workflow
 continues to consume `tracy-app-store-screenshots`, containing four ZIPs.
@@ -201,11 +230,11 @@ immediately; a partial swipe requires Delete. Assert the row is gone in either c
 
 Native tab accessibility containers differ across iPhone, iPad and Duo; do not
 assume every tab is under `TabBar` (Duo vertical tabs appear under `Toolbar`).
-For screenshot navigation, resolve an exact-label button query with
-`allElementsBoundByIndex`, select the first visible result, then verify destination
-content before capturing. iPad can expose multiple hittable matches for a tab;
-do not require uniqueness. Avoid `.firstMatch`: a Duo CI spindump showed XCTest's
-lazy first-matching-snapshot traversal stalling after scrolling Statistics.
+Tap the named button directly on iPhone and Duo. Enumerating all matches after
+the appearance change stalled the Duo accessibility service. Only iPad exposes
+multiple matches for a tab, so there use `allElementsBoundByIndex` and stop at
+the first hittable match. Always verify destination content before capturing.
+Lazy `.firstMatch` traversal has also stalled after scrolling Statistics on Duo.
 
 Test global banners with top-mounted tabs too. A safe-area inset attached outside
 TabView covered iPad navigation when authentication expired. Give the banner its
@@ -254,15 +283,19 @@ the earlier memory-floor requirement was removed.
 The marketing scheme disables automatic screen capture/video recording through
 XcodeGen's `captureScreenshotsAutomatically: false` and explicitly selects
 `preferredScreenCaptureFormat: screenshots`. Tests still attach every required
-native PNG and all five fold-transition images. This removes continuous recording
+native PNG and all six fold-transition images. This removes continuous recording
 and redundant automatic attachments while retaining the deliverable and assertions.
 See [XcodeGen test-action settings](https://github.com/yonaskolb/XcodeGen/blob/master/Docs/ProjectSpec.md#test-action).
 
 `host-resources.log` records RAM, CPUs, virtual-memory counters and memory pressure
-before capture and during cleanup. CI uploads it with build logs. Native screenshot
-commands retain their 45-second deadline. If standard-host captures still fail,
-isolate scene groups and measure resource usage before considering any paid option;
-never change the cost policy as an automatic workaround.
+before build, when the simulator is ready and during cleanup. Delete the dedicated
+simulator before exporting the test attachments and decoding the full-resolution
+images. A separate shutdown command can fail if Xcode already stopped the device.
+CI uploads the resource measurements with build logs. The capture bridge uses
+a fresh temporary PNG for each frame and logs the duration and any
+failure by scene. A frame has 120 seconds. XCTest allows 180 seconds for the
+request including the initial 30-second status bar override. The 20-minute
+test budget still applies to all frames together. Failed frames fail the job.
 
 Keep all scene assertions, ten-image validation, native dimensions and fold-draft
 checks enabled. Do not convert failures to retries or publish partial archives.

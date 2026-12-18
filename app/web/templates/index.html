@@ -25,7 +25,7 @@
         </button>
       </nav>
       <div class="account-actions">
-        <button id="settingsButton" class="icon-button settings-button" type="button" aria-label="Open settings">⚙</button>
+        <button id="settingsButton" class="icon-button settings-button" type="button" aria-label="Open settings" disabled>⚙</button>
         <a class="secondary-button header-link" href="/security">Passkeys</a>
         {% if user.is_admin %}<a class="secondary-button header-link" href="/admin">Admin</a>{% endif %}
       <form method="post" action="/logout">
@@ -48,16 +48,21 @@
         <div class="tracker-layout">
           <section class="card entry-card" aria-labelledby="entryDateHeading">
             <div class="date-toolbar">
-              <button id="previousDay" class="icon-button" type="button" aria-label="Previous day">←</button>
+              <div class="date-nav-group" aria-label="Earlier days">
+                <button id="previousWeek" class="icon-button week-jump-button" type="button" aria-label="Previous 7 days" title="Previous week">&lt;&lt;</button>
+                <button id="previousDay" class="icon-button" type="button" aria-label="Previous day">←</button>
+              </div>
               <button id="datePickerButton" class="date-title" type="button">
                 <span id="entryWeekday">Today</span>
                 <strong id="entryDateHeading">—</strong>
               </button>
               <input id="workDate" class="visually-hidden" type="date">
-              <button id="nextDay" class="icon-button" type="button" aria-label="Next day">→</button>
+              <div class="date-nav-group" aria-label="Later days">
+                <button id="nextDay" class="icon-button" type="button" aria-label="Next day">→</button>
+                <button id="nextWeek" class="icon-button week-jump-button" type="button" aria-label="Next 7 days" title="Next week">&gt;&gt;</button>
+              </div>
+              <button id="goToToday" class="secondary-button compact" type="button" hidden>Go to today</button>
             </div>
-
-            <button id="goToToday" class="secondary-button" type="button" hidden>Go to today</button>
 
             <div id="dayStatus" class="day-status is-empty">
               <span class="status-dot"></span>
@@ -76,7 +81,15 @@
               <div class="time-field">
                 <div class="field-label-row">
                   <label for="checkOut">Check out</label>
-                  <span class="time-actions"><button id="checkOutNow" class="text-button" type="button">Now</button><button id="checkOutOptions" class="text-button" type="button" aria-label="Check-out project and time options" aria-haspopup="dialog">⌄</button></span>
+                  <div class="time-actions" id="checkoutActions">
+                    <button id="checkOutNow" class="text-button" type="button" aria-label="Check out now">Now</button>
+                    <button id="checkOutOptions" class="text-button" type="button" aria-label="Check-out options" aria-controls="checkoutMenu" aria-expanded="false">⌄</button>
+                    <div id="checkoutMenu" class="checkout-menu" role="group" aria-label="Check-out options" hidden>
+                      <button id="switchProject" type="button">Switch project</button>
+                      <button id="checkoutAtTime" type="button">Check out at a different time</button>
+                      <button id="prependTime" type="button">Prepend time</button>
+                    </div>
+                  </div>
                 </div>
                 <input id="checkOut" type="time" step="60" autocomplete="off">
               </div>
@@ -88,9 +101,10 @@
             </label>
 
             <section id="sessionSection" class="break-section" hidden>
-              <h2>Project sessions</h2>
+              <div id="sessionHeading" class="section-heading-row"><h2>Project sessions</h2></div>
               <p>Gaps are unbilled. Each session over six hours gets a 30-minute break. Enter 0 to remove it.</p>
               <div id="sessionList"></div>
+              <button id="addSession" class="secondary-button compact" type="button">+ Add session</button>
             </section>
             <section class="break-section" aria-labelledby="breakHeading">
               <div class="section-heading-row">
@@ -109,6 +123,7 @@
               <label for="dayProject">Book remaining billable time to</label><select id="dayProject"></select>
               <p>Split billable time between projects. Any remainder goes to the project above.</p>
               <div id="bookingList" class="break-list"></div>
+              <button id="addTimedSession" type="button" class="secondary-button compact" hidden>+ Add session</button>
               <button id="addBooking" type="button" class="secondary-button compact">+ Book to another project</button>
               <p id="bookingSummary" aria-live="polite"></p>
             </section>
@@ -123,7 +138,11 @@
                 <button id="deleteDay" class="danger-button" type="button">Clear day</button>
                 <button id="vacationAction" class="secondary-button vacation-button" type="button" aria-pressed="false">Mark vacation</button>
               </div>
-              <button id="saveEntry" class="primary-button" type="button">Save working day</button>
+              <div class="entry-save-actions">
+                <span id="saveStatus" class="autosave-status" role="status" aria-live="polite">Changes save automatically.</span>
+                <button id="undoEntry" class="secondary-button" type="button" aria-label="Undo last save" disabled>Undo</button>
+                <button id="saveEntry" class="primary-button" type="button">Save now</button>
+              </div>
             </div>
           </section>
 
@@ -142,6 +161,10 @@
                 <div><dt>Total breaks</dt><dd id="breakDuration">—</dd></div>
                 <div><dt>Rounding</dt><dd id="roundingDescription">Next 15 min</dd></div>
               </dl>
+              <details id="projectTimeBreakdown" class="project-time-breakdown" hidden>
+                <summary>Time by project</summary>
+                <div id="projectTimeList" class="project-time-list"></div>
+              </details>
             </section>
 
             <section class="card week-card">
@@ -236,18 +259,26 @@
     <nav class="mobile-nav" aria-label="Mobile navigation">
       <button class="nav-item is-active" data-view="tracker" type="button"><span>◷</span>Tracker</button>
       <button class="nav-item" data-view="statistics" type="button"><span>⌁</span>Statistics</button>
-      <button id="mobileSettingsButton" class="nav-item" type="button"><span>⚙</span>Settings</button>
+      <button id="mobileSettingsButton" class="nav-item" type="button" disabled><span>⚙</span>Settings</button>
       <a class="nav-item" href="/security"><span>⌾</span>Passkeys</a>
     </nav>
 
     <dialog id="sessionActionDialog" class="modal" aria-labelledby="sessionActionHeading">
       <form id="sessionActionForm">
         <div class="modal-heading"><h2 id="sessionActionHeading">Check in</h2><button type="button" id="closeSessionAction" class="icon-button" aria-label="Close">×</button></div>
+        <p id="sessionActionHelp" class="modal-copy"></p>
         <label for="sessionActionProject">Project</label><select id="sessionActionProject"></select>
-        <label for="sessionActionTime">Time</label><input id="sessionActionTime" type="time" required>
-        <label class="session-checkbox"><input id="sessionActionNextDay" type="checkbox"> Next day</label>
+        <div id="sessionTimeFields" class="session-action-fields">
+          <label for="sessionActionTime">Time</label><input id="sessionActionTime" type="time" required>
+          <label class="session-checkbox"><input id="sessionActionNextDay" type="checkbox"> Next day</label>
+        </div>
+        <div id="prependFields" class="session-action-fields" hidden>
+          <label for="prependMinutes">Duration in minutes</label>
+          <input id="prependMinutes" type="number" min="1" step="1" inputmode="numeric" disabled required>
+          <output id="prependPreview" for="prependMinutes"></output>
+        </div>
         <p id="sessionActionError" class="form-error" role="alert"></p>
-        <button type="submit" class="primary-button">Save</button>
+        <button id="confirmSessionAction" type="submit" class="primary-button">Save</button>
       </form>
     </dialog>
     <dialog id="projectsDialog" class="modal projects-modal" aria-labelledby="projectDialogHeading">

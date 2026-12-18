@@ -29,11 +29,14 @@ Open [http://localhost:8000](http://localhost:8000).
 Create an account with a passkey on the login screen. Existing tracker data is assigned to the
 first account created after upgrading.
 
-Run all checks with:
+Run the API, JavaScript and Chromium checks locally.
 
 ```bash
 .venv/bin/inv verify
 ```
+
+See the [coverage guide](docs/ci-coverage.md) for per-feature checks, native test
+commands, simulator versions and physical-device review.
 
 ## Deployment and releases
 

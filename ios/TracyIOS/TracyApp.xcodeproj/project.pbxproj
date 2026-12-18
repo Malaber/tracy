@@ -9,6 +9,7 @@
 /* Begin PBXBuildFile section */
 		00B7067482423FB58C459CEA /* LayoutCheckedText.swift in Sources */ = {isa = PBXBuildFile; fileRef = 44373DA96AA94049011C34A8 /* LayoutCheckedText.swift */; };
 		089FB0B8D831FC6736866E0A /* ProjectsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1C59CB57FF591A89C1377593 /* ProjectsView.swift */; };
+		0E546E6FC5CADB87BD5D8163 /* TracyAccessibilityTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = EFF0DBE0624B5CC626A5083A /* TracyAccessibilityTests.swift */; };
 		259AD5AD43EAFB21CE9E7247 /* TracyApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 10D5BE15721AC2D1F2D61B97 /* TracyApp.swift */; };
 		31151B67970117647F0DDD70 /* SessionViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8CD7B54980FBFA0584E3B7C5 /* SessionViews.swift */; };
 		4D7EF413837943296DDB362E /* AppIcon.icon in Resources */ = {isa = PBXBuildFile; fileRef = 763F0A35622A95792A596D6C /* AppIcon.icon */; };
@@ -67,6 +68,7 @@
 		C983F527A8764079A8A2EAFF /* EntryEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EntryEditor.swift; sourceTree = "<group>"; };
 		E2162B98F00E69B3F6397F19 /* VacationEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VacationEditor.swift; sourceTree = "<group>"; };
 		E74D79E827E26A7216524491 /* WorkdayNotifications.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkdayNotifications.swift; sourceTree = "<group>"; };
+		EFF0DBE0624B5CC626A5083A /* TracyAccessibilityTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TracyAccessibilityTests.swift; sourceTree = "<group>"; };
 		FC46A697DE72816095362688 /* AppStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppStore.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -112,6 +114,7 @@
 		ACE6695AA0A9D1028F36DB74 /* UITests */ = {
 			isa = PBXGroup;
 			children = (
+				EFF0DBE0624B5CC626A5083A /* TracyAccessibilityTests.swift */,
 				8CE178044A01404A4969F5BE /* TracyUITests.swift */,
 			);
 			path = UITests;
@@ -283,6 +286,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				0E546E6FC5CADB87BD5D8163 /* TracyAccessibilityTests.swift in Sources */,
 				65589C874754D43DF0A592E6 /* TracyUITests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

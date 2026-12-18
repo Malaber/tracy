@@ -113,7 +113,7 @@ struct TodayView: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @ScaledMetric(relativeTo: .largeTitle) private var totalSize = 44
     @State private var editing: WorkEntry?
-    @State private var showSessionAction = false
+    @State private var sessionAction: SessionAction?
     @State private var showVacation = false
     private var entry: WorkEntry { store.entry(store.today) }
     private var active: Bool { entry.checkIn != nil && entry.checkOut == nil }
@@ -121,6 +121,19 @@ struct TodayView: View {
     private var minutes: Int { store.signOffEstimate?.billableMinutes ?? entry.billableMinutes ?? 0 }
     private var breaks: Int { store.signOffEstimate?.breakMinutes ?? entry.breakMinutes }
     private var progress: Double { min(1, max(0, Double(minutes) / 480)) }
+    private var projectTimeBreakdown: [ProjectTime] {
+        let currentMinute: Int?
+        if entry.date == store.today, entry.sessions?.last?.end == nil {
+            let parts = Clock.calendar(timezone: store.snapshot.timezone).dateComponents([.hour, .minute], from: store.currentDate)
+            currentMinute = parts.hour.map { $0 * 60 + (parts.minute ?? 0) }
+        } else {
+            currentMinute = nil
+        }
+        return entry.payload.projectTimeBreakdown(
+            billableMinutes: store.signOffEstimate?.billableMinutes ?? entry.billableMinutes,
+            rounding: store.snapshot.roundingMinutes ?? 15,
+            currentMinute: currentMinute)
+    }
 
     var body: some View {
         Group {
@@ -161,7 +174,7 @@ struct TodayView: View {
                 }
             }
         }
-        .sheet(isPresented: $showSessionAction) { SessionActionSheet(checkOut: active) }
+        .sheet(item: $sessionAction) { action in SessionActionSheet(action: action) }
         .sheet(isPresented: $showVacation) { VacationEditor(initialDay: store.today) }
         .sheet(item: $editing) { EntryEditor(entry: $0) }
     }
@@ -322,11 +335,20 @@ struct TodayView: View {
                     .padding(.horizontal, 12).contentShape(Rectangle())
             }.accessibilityIdentifier("quickAction")
             Rectangle().fill((colorScheme == .dark ? Color.black : Color.white).opacity(0.3)).frame(width: 1, height: 28).accessibilityHidden(true)
-            Button { showSessionAction = true } label: {
-                Image(systemName: "chevron.down").font(.headline)
-                    .frame(width: 56).frame(maxHeight: .infinity).contentShape(Rectangle())
+            Group {
+                if active {
+                    Menu {
+                        Button("Switch project", systemImage: "arrow.triangle.swap") { sessionAction = .switchProject }
+                        Button("Check out at a different time", systemImage: "clock") { sessionAction = .checkOut }
+                        Button("Prepend time", systemImage: "clock.arrow.circlepath") { sessionAction = .prepend }
+                    } label: { actionChevron }
+                    .menuStyle(.button)
+                    .menuIndicator(.hidden)
+                } else {
+                    Button { sessionAction = .checkIn } label: { actionChevron }
+                }
             }
-            .accessibilityLabel(active ? "Checkout project and time options" : "Check-in project and time options")
+            .accessibilityLabel(active ? "Check-out options" : "Check-in project and time options")
             .accessibilityIdentifier("sessionActionOptions")
         }
         .fixedSize(horizontal: false, vertical: true)
@@ -334,6 +356,11 @@ struct TodayView: View {
         .foregroundStyle(colorScheme == .dark ? Color.black : Color.white)
         .background(Color("AccentColor"), in: Capsule())
         .clipShape(Capsule())
+    }
+
+    private var actionChevron: some View {
+        Image(systemName: "chevron.down").font(.headline)
+            .frame(width: 56).frame(maxHeight: .infinity).contentShape(Rectangle())
     }
 
     private var detailsSection: some View {
@@ -350,6 +377,19 @@ struct TodayView: View {
                 dayValue("Check-out", value: (entry.checkOut ?? "Working") + (entry.checkOutNextDay ? " · next day" : ""), symbol: "rectangle.portrait.and.arrow.forward")
                 MetricRow(title: "Break time (deducted)", value: Clock.duration(breaks), symbol: "cup.and.saucer")
                 MetricRow(title: "Total billable time", value: Clock.duration(minutes), symbol: "clock")
+                if !projectTimeBreakdown.isEmpty {
+                    DisclosureGroup("Time by project") {
+                        ForEach(projectTimeBreakdown) { item in
+                            let name = item.projectId.flatMap { id in store.projects.first { $0.id == id }?.name } ?? "Unassigned"
+                            LabeledContent {
+                                Text(Clock.duration(item.minutes)).monospacedDigit()
+                            } label: {
+                                Text(name)
+                            }
+                        }
+                    }
+                    .accessibilityIdentifier("projectTimeBreakdown")
+                }
                 ForEach(Array((entry.sessions ?? []).enumerated()), id: \.offset) { _, session in
                     let project = store.projects.first { $0.id == session.projectId }?.name ?? "Unassigned"
                     MetricRow(title: project, value: "\(WorkSession.clock(session.start)) – \(session.end.map(WorkSession.clock) ?? "Working")", symbol: "folder")

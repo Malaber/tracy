@@ -6,6 +6,7 @@ struct EntryEditor: View {
     @Environment(\.dismiss) private var dismiss
     let entry: WorkEntry
     @State private var draft: EntryPayload
+    @FocusState private var editingNotes: Bool
     @State private var confirmDiscard = false
     @State private var bookings: [EditableBooking]
     @State private var breakIDs: [UUID]
@@ -39,6 +40,16 @@ struct EntryEditor: View {
         return preparedDraft != original
     }
     private var validation: String? { preparedDraft.bookingValidation(rounding: store.snapshot.roundingMinutes ?? 15) }
+
+    private func appendAfterCheckout(_ end: Int) {
+        let projectId = store.projects.first { !$0.archived && $0.id != draft.defaultProjectId }?.id
+            ?? draft.defaultProjectId
+        do {
+            let day = preparedDraft.applyingDefaultBreak(previous: entry.payload)
+            draft = try day.sessionAction(checkOut: false, minute: end, projectId: projectId)
+            error = nil
+        } catch { self.error = error.localizedDescription }
+    }
 
     var body: some View {
         NavigationStack {
@@ -93,6 +104,13 @@ struct EntryEditor: View {
                         if draft.checkOut != nil {
                             ClockPicker(title: "Check-out", value: clockBinding(\.checkOut))
                             Toggle("Check-out is next day", isOn: $draft.checkOutNextDay)
+                        }
+                        if let end = draft.checkOut.flatMap(Clock.minutes), draft.checkIn != nil, bookings.isEmpty {
+                            Button("Add session", systemImage: "plus") {
+                                appendAfterCheckout(end + (draft.checkOutNextDay ? 1440 : 0))
+                            }
+                            .disabled(validation != nil)
+                            .accessibilityIdentifier("addSession")
                         }
                     }
                     Section {
@@ -158,6 +176,7 @@ struct EntryEditor: View {
                 }
                 Section("Notes") {
                     TextField("What would you like to remember?", text: $draft.notes, axis: .vertical)
+                        .focused($editingNotes)
                         .lineLimit(3...8).accessibilityIdentifier("entryNotes")
                     Text("\(draft.notes.count) / 2,000").font(.caption).foregroundStyle(.secondary)
                 }
@@ -175,6 +194,12 @@ struct EntryEditor: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel", systemImage: "xmark") { if changed { confirmDiscard = true } else { dismiss() } }
+                }
+                if editingNotes {
+                    ToolbarItem(placement: .primaryAction) {
+                        Button("Hide keyboard", systemImage: "keyboard.chevron.compact.down") { editingNotes = false }
+                            .accessibilityIdentifier("hideNotesKeyboard")
+                    }
                 }
                 ToolbarItem(placement: .editorConfirmation) {
                     Button("Save", systemImage: "checkmark") {

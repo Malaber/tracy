@@ -1,19 +1,53 @@
 import XCTest
 
-final class TracyUITests: XCTestCase {
+class TracyUIFixture: XCTestCase {
     // Each scenario calls launch(), which replaces any existing app instance.
     // Do not add deferred terminate() cleanup: after accessibility audits,
     // XCTest can retain a stale PID and fail an otherwise successful test.
     // Explicit termination remains only where relaunch/persistence is tested.
-    private var testArguments: [String] {
+    var testArguments: [String] {
         [
             "--ui-testing", "-AppleLanguages", "(en)", "-AppleLocale", "en_US",
             "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL",
         ]
     }
 
+    // Background the previous fixture before launch() replaces it. Terminating
+    // a foreground app can stall while SpringBoard detaches its AX session.
+    // Persistence checks also require an observed process exit before relaunch.
     @MainActor
-    private func reveal(_ element: XCUIElement, in app: XCUIApplication) -> Bool {
+    func launch(_ app: XCUIApplication, restarting: Bool = false) {
+        // SpringBoard can report foreground while XCTest still considers
+        // Tracy active. Ask for Home and wait for the target's state update
+        // before launch() tries to terminate the previous fixture.
+        if app.state == .runningForeground {
+            XCUIDevice.shared.press(.home)
+        }
+        let home = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        home.activate()
+        XCTAssertTrue(home.wait(for: .runningForeground, timeout: 15))
+        let inactive: [XCUIApplication.State] = [.runningBackground, .runningBackgroundSuspended, .notRunning]
+        if !inactive.contains(app.state) {
+            // Passing the app as the predicate object asks XCTest to capture
+            // its entire hierarchy for each pending state check.
+            let predicate = NSPredicate(format: "target.state IN %@", inactive.map(\.rawValue) as NSArray)
+            let backgrounded = XCTNSPredicateExpectation(predicate: predicate, object: ["target": app])
+            guard XCTWaiter.wait(for: [backgrounded], timeout: 90) == .completed else {
+                XCTFail("Tracy did not leave the foreground before launching the next fixture (state \(app.state)).")
+                return
+            }
+        }
+        if restarting {
+            app.terminate()
+            XCTAssertTrue(app.wait(for: .notRunning, timeout: 15))
+        }
+        app.launch()
+    }
+}
+
+final class TracyUITests: TracyUIFixture {
+    @MainActor
+    private func reveal(_ element: XCUIElement, in app: XCUIApplication, towardTop: Bool = false) -> Bool {
         if element.waitForExistence(timeout: 3) && element.isHittable { return true }
         // Enumerate existing lists once instead of resolving firstMatch for a
         // split-column identifier absent on compact Duo. Missing firstMatch
@@ -21,13 +55,11 @@ final class TracyUITests: XCTestCase {
         let lists = app.collectionViews.allElementsBoundByIndex
         let surfaces = lists.isEmpty ? [app] : lists
         for surface in surfaces {
-            for _ in 0..<8 {
-                if element.exists && element.isHittable { return true }
-                surface.swipeUp()
-            }
-            for _ in 0..<8 {
-                if element.exists && element.isHittable { return true }
-                surface.swipeDown()
+            for scrollToTop in [towardTop, !towardTop] {
+                for _ in 0..<8 {
+                    if element.exists && element.isHittable { return true }
+                    if scrollToTop { surface.swipeDown() } else { surface.swipeUp() }
+                }
             }
         }
         return element.exists && element.isHittable
@@ -37,7 +69,7 @@ final class TracyUITests: XCTestCase {
     func testExpiredAuthenticationIsVisibleAcrossTabs() {
         let app = XCUIApplication()
         app.launchArguments = testArguments + ["--ui-expired-auth"]
-        app.launch()
+        launch(app)
         XCTAssertTrue(app.buttons["Sign in"].waitForExistence(timeout: 15))
         XCTAssertTrue(app.staticTexts["Sign in again to sync"].exists)
         let tabs = app.buttons.matching(identifier: "Settings").allElementsBoundByIndex
@@ -55,7 +87,7 @@ final class TracyUITests: XCTestCase {
     func testEmptyDayHierarchy() {
         let app = XCUIApplication()
         app.launchArguments = testArguments + ["--ui-empty-day"]
-        app.launch()
+        launch(app)
         XCTAssertTrue(self.reveal(app.staticTexts["No entries yet"], in: app))
         XCTAssertTrue(self.reveal(app.buttons["quickAction"], in: app))
         XCTAssertEqual(app.buttons["quickAction"].label, "Check in now")
@@ -66,7 +98,7 @@ final class TracyUITests: XCTestCase {
     func testCompletedDayHierarchy() {
         let app = XCUIApplication()
         app.launchArguments = testArguments + ["--ui-completed-day"]
-        app.launch()
+        launch(app)
         XCTAssertTrue(app.staticTexts["workingStatus"].waitForExistence(timeout: 15))
         XCTAssertTrue(app.staticTexts["heroBreaks"].label.contains("0h 30m"))
         XCTAssertTrue(self.reveal(app.staticTexts["Goal exceeded by 1h 0m"], in: app))
@@ -82,273 +114,19 @@ final class TracyUITests: XCTestCase {
     func testMonthForecastAppearsOnlyForMonth() {
         let app = XCUIApplication()
         app.launchArguments = testArguments
-        app.launch()
+        launch(app)
         XCTAssertTrue(app.buttons["Statistics"].firstMatch.waitForExistence(timeout: 15))
         app.buttons["Statistics"].firstMatch.tap()
-        app.buttons["Month"].tap()
         let forecast = app.staticTexts["monthForecastTotal"]
+        XCTAssertTrue(app.staticTexts["statisticsBillable"].waitForExistence(timeout: 10))
+        XCTAssertFalse(forecast.exists)
+        app.buttons["Month"].tap()
         XCTAssertTrue(self.reveal(forecast, in: app))
         XCTAssertTrue(app.staticTexts["Projected balance"].exists)
-    }
-
-    @MainActor
-    func testTodayLargeTextLayout() {
-        verifyTodayLayout(appearance: "dark", largeText: true)
-    }
-
-    @MainActor
-    func testTodayLightContrast() throws {
-        try auditToday(appearance: "light", category: .contrast, name: "Contrast")
-    }
-
-    @MainActor
-    func testTodayLightHitRegions() throws {
-        try auditToday(appearance: "light", category: .hitRegion, name: "HitRegions")
-    }
-
-    @MainActor
-    func testTodayLightDescriptions() throws {
-        try auditToday(appearance: "light", category: .sufficientElementDescription, name: "Descriptions")
-    }
-
-    @MainActor
-    func testTodayLightClipping() throws {
-        verifyTodayLayout(appearance: "light")
-    }
-
-    @MainActor
-    func testTodayLightTraits() throws {
-        try auditToday(appearance: "light", category: .trait, name: "Traits")
-    }
-
-    @MainActor
-    func testTodayDarkContrast() throws {
-        try auditToday(appearance: "dark", category: .contrast, name: "Contrast")
-    }
-
-    @MainActor
-    func testContrastAuditRejectsVisibleLowContrast() throws {
-        let options = XCTExpectedFailure.Options()
-        options.issueMatcher = { issue in
-            issue.compactDescription.contains("Visible contrast failure")
-                && issue.compactDescription.contains("Deliberately low contrast")
-        }
-        try XCTExpectFailure("Visible low-contrast text must still fail the viewport audit", options: options) {
-            try auditToday(appearance: "light", category: .contrast, name: "NegativeControl", negativeControl: true)
-        }
-    }
-
-    @MainActor
-    func testTodayDarkHitRegions() throws {
-        try auditToday(appearance: "dark", category: .hitRegion, name: "HitRegions")
-    }
-
-    @MainActor
-    func testTodayDarkDescriptions() throws {
-        try auditToday(appearance: "dark", category: .sufficientElementDescription, name: "Descriptions")
-    }
-
-    @MainActor
-    func testTodayDarkClipping() throws {
-        verifyTodayLayout(appearance: "dark")
-    }
-
-    @MainActor
-    func testTodayDarkTraits() throws {
-        try auditToday(appearance: "dark", category: .trait, name: "Traits")
-    }
-
-    @MainActor
-    func testClippingMeasurementRejectsTruncation() {
-        let app = XCUIApplication()
-        app.launchArguments = testArguments + ["--ui-layout-checks", "--ui-clipping-negative-control"]
-        app.launch()
-        let text = app.descendants(matching: .any).matching(identifier: "layout.negative").firstMatch
-        guard text.waitForExistence(timeout: 15) else {
-            XCTFail("Missing clipping negative control. \(app.debugDescription)")
-            return
-        }
-        // Resolve the settled accessibility snapshot directly, as the positive
-        // layout checks do. A predicate expectation adds a five-second wall
-        // deadline around a remote query that can itself take that long on CI.
-        // Pending, missing, and fits values must all fail this negative control.
-        let measurement = text.value as? String
-        XCTAssertTrue(
-            measurement?.hasPrefix("clipped:") == true,
-            "Expected truncated text; measured \(measurement ?? "missing"). \(text.debugDescription)"
-        )
-    }
-
-    @MainActor
-    private func verifyTodayLayout(appearance: String, largeText: Bool = false) {
-        let app = XCUIApplication()
-        app.launchArguments = testArguments + ["--ui-layout-checks", "-appearance", appearance]
-        if largeText { app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"] }
-        app.launch()
-        for key in [
-            "date", "billable", "headline", "breaks", "action", "section", "label.Check-in", "value.Check-in",
-            "label.Check-out", "value.Check-out", "edit", "review",
-        ] {
-            // Buttons retain their existing identifiers and inherit their label value.
-            let identifier = key == "action" ? "quickAction" : key == "edit" ? "editToday"
-                : key == "billable" ? "heroBillable" : key == "breaks" ? "heroBreaks" : "layout.\(key)"
-            let text = app.descendants(matching: .any).matching(identifier: identifier).firstMatch
-            for _ in 0..<6 {
-                if text.exists { break }
-                app.swipeUp()
-            }
-            guard text.waitForExistence(timeout: 5) else {
-                XCTFail("Missing measured label: \(key). \(app.debugDescription)")
-                return
-            }
-            XCTAssertEqual(text.value as? String, "fits", "\(key): \(text.debugDescription)")
-        }
-        let screenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-        screenshot.name = "Today-layout-\(appearance)"
-        screenshot.lifetime = .keepAlways
-        add(screenshot)
-    }
-
-    @MainActor
-    private func auditToday(appearance: String, category: XCUIAccessibilityAuditType, name: String, negativeControl: Bool = false) throws {
-        let app = XCUIApplication()
-        // Launch directly in the audited appearance, without a live scheme transition.
-        app.launchArguments = testArguments + ["-appearance", appearance]
-        if negativeControl { app.launchArguments.append("--ui-contrast-negative-control") }
-        app.launch()
-        XCTAssertTrue(app.staticTexts["heroBillable"].waitForExistence(timeout: 15))
-        // Application screenshots resolve an accessibility snapshot. After an audit the
-        // hosted iPad service can stop answering those queries. Screen capture does not
-        // query the app hierarchy; collect evidence before handing control to the audit.
-        let screenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-        screenshot.name = "Today-\(appearance)-\(name)"
-        screenshot.lifetime = .keepAlways
-        add(screenshot)
-        if category == .contrast {
-            try auditVisibleContrast(app)
-        } else {
-            try app.performAccessibilityAudit(for: category) { issue in
-                print("Accessibility audit: \(issue.detailedDescription)")
-                return false
-            }
-        }
-    }
-
-    @MainActor
-    private func auditVisibleContrast(_ app: XCUIApplication) throws {
-        // Apple's contrast audit also samples text underneath floating system bars.
-        // Defer only occluded findings; each must pass again fully onscreen. Visible
-        // failures fail immediately. Never query the hierarchy inside the callback.
-        var verified = Set<String>()
-        var pending = Set<String>()
-        var gestures: [(String, Bool)] = []
-        func key(_ element: XCUIElement) -> String {
-            // Repeated values elsewhere on the page must not validate one another.
-            "\(element.elementType.rawValue)|\(element.identifier)|\(element.label)|\(Int(element.frame.minX.rounded()))|\(Int(element.frame.width.rounded()))"
-        }
-        func unobscured(_ element: XCUIElement, bars: [CGRect]) -> Bool {
-            let frame = element.frame
-            return !frame.isEmpty && app.frame.contains(frame)
-                && !bars.contains { $0.intersects(frame) }
-        }
-        for viewport in 0..<12 {
-            var findings: [XCUIAccessibilityAuditIssue] = []
-            try app.performAccessibilityAudit(for: .contrast) { issue in
-                findings.append(issue)
-                return true // Process every finding below, outside the audit service callback.
-            }
-            let bounds = app.frame
-            let topBars = app.navigationBars.allElementsBoundByIndex.filter { $0.exists }.map { element in
-                var frame = element.frame
-                // UIKit reports the split detail bar across the entire iPad window.
-                // Constrain it to the content column it actually decorates.
-                let columnID = element.identifier == "Day details" ? "todayDetails"
-                    : element.identifier == "Today" ? "todaySummary" : ""
-                if !columnID.isEmpty {
-                    let column = app.descendants(matching: .any).matching(identifier: columnID).firstMatch
-                    if column.exists {
-                        frame.origin.x = column.frame.minX
-                        frame.size.width = column.frame.width
-                    }
-                    if columnID == "todayDetails" {
-                        let sidebar = app.descendants(matching: .any).matching(identifier: "todaySummary").firstMatch
-                        if sidebar.exists && sidebar.frame.width < bounds.width * 0.8 {
-                            // In portrait iPad the sidebar overlays the full-width
-                            // detail navigation stack, including its reported bar.
-                            let visibleMinX = max(frame.minX, sidebar.frame.maxX)
-                            frame = CGRect(x: visibleMinX, y: frame.minY,
-                                           width: max(0, frame.maxX - visibleMinX), height: frame.height)
-                        }
-                    }
-                }
-                return frame.width > frame.height
-                    ? CGRect(x: frame.minX, y: bounds.minY, width: frame.width, height: frame.maxY - bounds.minY)
-                    : frame
-            }
-            let bottomBars = app.tabBars.allElementsBoundByIndex.filter { $0.exists }.map { element in
-                let frame = element.frame
-                guard frame.width > frame.height else { return frame }
-                // iPad places its horizontal tab bar at the top; Duo can use a
-                // vertical bar. Only extend toward the nearest screen edge.
-                return frame.midY < bounds.midY
-                    ? CGRect(x: frame.minX, y: bounds.minY, width: frame.width, height: frame.maxY - bounds.minY)
-                    : CGRect(x: frame.minX, y: frame.minY, width: frame.width, height: bounds.maxY - frame.minY)
-            }
-            let bars = topBars + bottomBars
-            print("Contrast viewport bounds: \(bounds); navigation: \(topBars); tabs: \(bottomBars)")
-            var failing = Set<String>()
-            for issue in findings {
-                guard let element = issue.element, element.exists else {
-                    XCTFail("Unresolved contrast finding: \(issue.detailedDescription)")
-                    return
-                }
-                let identity = key(element)
-                print("Contrast finding: \(identity); frame: \(element.frame)")
-                failing.insert(identity)
-                if unobscured(element, bars: bars) {
-                    XCTFail("Visible contrast failure for \(identity): \(issue.detailedDescription)")
-                    return
-                }
-                pending.insert(identity)
-            }
-            // The audit can identify a containing button instead of its text label.
-            // Resolve and verify the same element type; a child label cannot clear it.
-            let candidates = app.staticTexts.allElementsBoundByIndex + app.buttons.allElementsBoundByIndex
-            for element in candidates where unobscured(element, bars: bars) {
-                let identity = key(element)
-                if !failing.contains(identity) { verified.insert(identity) }
-            }
-            pending.subtract(verified)
-            if pending.isEmpty { return }
-            let identity = pending.sorted()[0]
-            guard let target = candidates.first(where: { key($0) == identity }) else {
-                XCTFail("Cannot reveal deferred contrast finding: \(identity)")
-                return
-            }
-            let details = app.descendants(matching: .any).matching(identifier: "todayDetails").firstMatch
-            let summary = app.descendants(matching: .any).matching(identifier: "todaySummary").firstMatch
-            let surfaceID = details.exists && details.frame.intersects(target.frame) ? "todayDetails"
-                : summary.exists ? "todaySummary" : ""
-            gestures.append((surfaceID, target.frame.midY > app.frame.midY))
-            // A second audit in one automation session can time out in Apple's
-            // service. Recreate the same deterministic fixture and replay scrolling.
-            app.terminate()
-            app.launch()
-            XCTAssertTrue(app.staticTexts["heroBillable"].waitForExistence(timeout: 15))
-            for (identifier, upward) in gestures {
-                let surface = identifier.isEmpty ? app
-                    : app.descendants(matching: .any).matching(identifier: identifier).firstMatch
-                let start = surface.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.65))
-                let end = surface.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35))
-                if upward { start.press(forDuration: 0.05, thenDragTo: end) }
-                else { end.press(forDuration: 0.05, thenDragTo: start) }
-            }
-            let evidence = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-            evidence.name = "Contrast-revealed-viewport-\(viewport)"
-            evidence.lifetime = .keepAlways
-            add(evidence)
-        }
-        XCTFail("Contrast findings never verified fully onscreen: \(pending.sorted())")
+        XCTAssertTrue(self.reveal(app.buttons["Year"], in: app))
+        app.buttons["Year"].tap()
+        XCTAssertTrue(forecast.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["statisticsBillable"].waitForExistence(timeout: 10))
     }
 
     @MainActor
@@ -356,7 +134,7 @@ final class TracyUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = testArguments
         app.launchEnvironment["TRACY_UI_JOURNAL"] = UUID().uuidString
-        app.launch()
+        launch(app)
         XCTAssertTrue(self.reveal(app.buttons["editToday"], in: app))
         app.buttons["editToday"].tap()
         let form = app.collectionViews["entryForm"]
@@ -378,6 +156,13 @@ final class TracyUITests: XCTestCase {
         let notes = try XCTUnwrap(notesField, "Notes control did not become visible inside the editor")
         notes.tap()
         notes.typeText("Offline project notes")
+        let hideKeyboard = app.buttons["hideNotesKeyboard"]
+        XCTAssertTrue(hideKeyboard.waitForExistence(timeout: 5))
+        hideKeyboard.tap()
+        XCTAssertTrue(hideKeyboard.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 10))
+        let draft = try XCTUnwrap(visibleNotes(), "Notes should stay visible after hiding the keyboard")
+        XCTAssertTrue((draft.value as? String)?.contains("Offline project notes") == true)
         app.buttons["saveEntry"].tap()
         XCTAssertTrue(form.waitForNonExistence(timeout: 10))
         XCTAssertTrue(self.reveal(app.staticTexts["Offline project notes"], in: app))
@@ -386,8 +171,7 @@ final class TracyUITests: XCTestCase {
             app.swipeUp()
         }
         XCTAssertTrue(app.staticTexts["1 day waiting to sync"].exists)
-        app.terminate()
-        app.launch()
+        launch(app, restarting: true)
         XCTAssertTrue(self.reveal(app.staticTexts["Offline project notes"], in: app))
         for _ in 0..<6 {
             if app.staticTexts["1 day waiting to sync"].exists { break }
@@ -403,7 +187,7 @@ final class TracyUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = testArguments
         app.launchEnvironment["TRACY_UI_JOURNAL"] = UUID().uuidString
-        app.launch()
+        launch(app)
         XCTAssertTrue(app.staticTexts["heroBillable"].waitForExistence(timeout: 15))
         XCTAssertTrue(app.staticTexts["heroBreaks"].label.contains("breaks deducted"))
         app.buttons["quickAction"].tap()
@@ -427,17 +211,10 @@ final class TracyUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = testArguments
         app.launchEnvironment["TRACY_UI_JOURNAL"] = UUID().uuidString
-        app.launch()
+        launch(app)
         func relaunchPersistedEntry() {
-            // Finish the sheet transition before ending the process. Backgrounding
-            // lets SpringBoard detach its accessibility session before termination.
             XCTAssertTrue(app.buttons["saveEntry"].waitForNonExistence(timeout: 10))
-            let home = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-            home.activate()
-            XCTAssertTrue(home.wait(for: .runningForeground, timeout: 10))
-            app.terminate()
-            XCTAssertTrue(app.wait(for: .notRunning, timeout: 10))
-            app.launch()
+            launch(app, restarting: true)
             XCTAssertTrue(app.staticTexts["heroBillable"].waitForExistence(timeout: 15))
         }
         XCTAssertTrue(app.staticTexts["heroBillable"].waitForExistence(timeout: 15))
@@ -445,7 +222,7 @@ final class TracyUITests: XCTestCase {
         app.buttons["quickAction"].tap()
         XCTAssertTrue(self.reveal(app.buttons["editToday"], in: app))
         app.buttons["editToday"].tap()
-        let form = app.collectionViews.matching(NSPredicate(format: "identifier == %@", "entryForm")).firstMatch
+        let form = app.collectionViews["entryForm"]
         func reveal(_ element: XCUIElement) {
             for _ in 0..<8 {
                 if element.exists && element.isHittable { return }
@@ -453,24 +230,24 @@ final class TracyUITests: XCTestCase {
             }
             XCTAssertTrue(element.isHittable)
         }
-        let remove = app.buttons["removeBreak1"]
+        let remove = form.buttons["removeBreak1"]
         reveal(remove)
         remove.tap()
         XCTAssertTrue(remove.waitForNonExistence(timeout: 5))
         app.buttons["saveEntry"].tap()
-        XCTAssertTrue(self.reveal(app.staticTexts["heroBreaks"], in: app))
+        XCTAssertTrue(self.reveal(app.staticTexts["heroBreaks"], in: app, towardTop: true))
         XCTAssertEqual(app.staticTexts["heroBreaks"].label, "0h 0m breaks deducted")
         relaunchPersistedEntry()
         XCTAssertTrue(self.reveal(app.buttons["editToday"], in: app))
         app.buttons["editToday"].tap()
-        let add = app.buttons["Add break"]
+        let add = form.buttons["Add break"]
         reveal(add)
         XCTAssertTrue(remove.waitForNonExistence(timeout: 5))
         add.tap()
         reveal(add)
         add.tap()
-        reveal(app.buttons["removeBreak2"])
-        let secondBreak = app.buttons["removeBreak2"]
+        let secondBreak = form.buttons["removeBreak2"]
+        reveal(secondBreak)
         let secondRow = form.cells.containing(.button, identifier: "removeBreak2").firstMatch
         // The nested Remove button is narrow. Swiping it can trigger auto-scroll
         // and hit the picker instead. Drag across the row's empty trailing area,
@@ -488,10 +265,17 @@ final class TracyUITests: XCTestCase {
             delete.tap()
         }
         XCTAssertTrue(secondBreak.waitForNonExistence(timeout: 5))
-        let duration = app.steppers["breakDuration1"]
+        let duration = form.steppers["breakDuration1"]
         reveal(duration)
         XCTAssertEqual(duration.value as? String, "30 minutes")
-        for _ in 0..<30 { duration.buttons["breakDuration1-Decrement"].tap() }
+        // Send the same taps in batches. Each separate XCTest query resolves
+        // the whole form, takes a snapshot and waits for the UI to settle.
+        let decrement = duration.buttons["breakDuration1-Decrement"]
+        for remaining in [20, 10] {
+            decrement.tap(withNumberOfTaps: 10, numberOfTouches: 1)
+            XCTAssertEqual(duration.value as? String, "\(remaining) minutes")
+        }
+        decrement.tap(withNumberOfTaps: 10, numberOfTouches: 1)
         XCTAssertTrue(app.buttons["Remove break"].waitForExistence(timeout: 3))
         let popover = app.popovers.containing(.button, identifier: "Remove break").firstMatch
         if popover.exists {
@@ -514,7 +298,7 @@ final class TracyUITests: XCTestCase {
         app.buttons["Remove break"].tap()
         XCTAssertTrue(remove.waitForNonExistence(timeout: 5))
         app.buttons["saveEntry"].tap()
-        XCTAssertTrue(self.reveal(app.staticTexts["heroBreaks"], in: app))
+        XCTAssertTrue(self.reveal(app.staticTexts["heroBreaks"], in: app, towardTop: true))
         XCTAssertEqual(app.staticTexts["heroBreaks"].label, "0h 0m breaks deducted")
         relaunchPersistedEntry()
         XCTAssertTrue(self.reveal(app.buttons["editToday"], in: app))
@@ -528,10 +312,10 @@ final class TracyUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = testArguments + ["--ui-projects"]
         app.launchEnvironment["TRACY_UI_JOURNAL"] = UUID().uuidString
-        app.launch()
+        launch(app)
         XCTAssertTrue(self.reveal(app.buttons["editToday"], in: app))
         app.buttons["editToday"].tap()
-        let form = app.descendants(matching: .any).matching(identifier: "entryForm").firstMatch
+        let form = app.collectionViews["entryForm"]
         let add = app.buttons["addProjectBooking"]
         for _ in 0..<8 {
             if add.exists && add.isHittable { break }
@@ -541,8 +325,8 @@ final class TracyUITests: XCTestCase {
         XCTAssertTrue(app.textFields["Booking minutes"].waitForExistence(timeout: 5))
         XCTAssertEqual(app.textFields["Booking minutes"].value as? String, "120")
         app.buttons["saveEntry"].tap()
-        app.terminate()
-        app.launch()
+        XCTAssertTrue(app.buttons["saveEntry"].waitForNonExistence(timeout: 10))
+        launch(app, restarting: true)
         XCTAssertTrue(self.reveal(app.buttons["editToday"], in: app))
         app.buttons["editToday"].tap()
         for _ in 0..<8 {
@@ -567,9 +351,14 @@ final class TracyUITests: XCTestCase {
     func testVacationFromTodayAndEntryEditor() {
         let app = XCUIApplication()
         app.launchArguments = testArguments
-        app.launch()
-        XCTAssertTrue(app.buttons["manageVacation"].waitForExistence(timeout: 15))
-        app.buttons["manageVacation"].tap()
+        launch(app)
+        // Wait for the loaded Today content before resolving the navigation
+        // toolbar as the split view transitions from the launch screen.
+        XCTAssertTrue(app.staticTexts["heroBillable"].waitForExistence(timeout: 15))
+        let vacation = app.buttons["manageVacation"]
+        XCTAssertTrue(vacation.waitForExistence(timeout: 15))
+        XCTAssertTrue(vacation.isHittable)
+        vacation.tap()
         XCTAssertTrue(app.buttons["saveVacation"].waitForExistence(timeout: 10))
         app.buttons["saveVacation"].tap()
         XCTAssertTrue(app.staticTexts["Vacation day"].waitForExistence(timeout: 10))
@@ -589,7 +378,7 @@ final class TracyUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = testArguments + ["--ui-notification-checkout"]
         app.launchEnvironment["TRACY_UI_JOURNAL"] = UUID().uuidString
-        app.launch()
+        launch(app)
         XCTAssertTrue(app.buttons["applyActualCheckout"].waitForExistence(timeout: 15))
         app.buttons["applyActualCheckout"].tap()
         app.buttons["saveEntry"].tap()
@@ -597,11 +386,33 @@ final class TracyUITests: XCTestCase {
     }
 
     @MainActor
-    func testProjectSessionCheckInOptionsAndEditor() {
+    private func assertVisibleProjects(_ names: Set<String>, in app: XCUIApplication) throws {
+        let lists = app.collectionViews.allElementsBoundByIndex
+        let details = lists.first { $0.identifier == "todayDetails" } ?? lists.first ?? app
+        var missing = names
+        for step in 0...8 {
+            // Virtualized session labels are absent until scrolled into view.
+            // Only request hit testing for labels in the current snapshot.
+            func inspect(_ node: any XCUIElementSnapshot) {
+                if node.elementType == .staticText, missing.contains(node.label),
+                   details.staticTexts[node.label].isHittable {
+                    missing.remove(node.label)
+                }
+                for child in node.children { inspect(child) }
+            }
+            try inspect(details.snapshot())
+            if missing.isEmpty { return }
+            if step < 8 { details.swipeUp() }
+        }
+        XCTFail("Missing visible project sessions: \(missing.sorted())")
+    }
+
+    @MainActor
+    func testProjectSessionCheckInOptionsAndEditor() throws {
         let app = XCUIApplication()
         app.launchArguments = testArguments + ["--ui-projects", "--ui-sessions"]
         app.launchEnvironment["TRACY_UI_JOURNAL"] = UUID().uuidString
-        app.launch()
+        launch(app)
         XCTAssertTrue(self.reveal(app.buttons["sessionActionOptions"], in: app))
         app.buttons["sessionActionOptions"].tap()
         XCTAssertTrue(app.buttons["saveSessionAction"].waitForExistence(timeout: 10))
@@ -610,12 +421,12 @@ final class TracyUITests: XCTestCase {
         app.buttons["saveSessionAction"].tap()
         XCTAssertTrue(self.reveal(app.buttons["quickAction"], in: app))
         XCTAssertEqual(app.buttons["quickAction"].label, "Check out now")
-        XCTAssertTrue(self.reveal(app.staticTexts["Project Y"].firstMatch, in: app))
+        try assertVisibleProjects(["Project Y"], in: app)
         XCTAssertTrue(self.reveal(app.buttons["editToday"], in: app))
         app.buttons["editToday"].tap()
         XCTAssertTrue(app.staticTexts["Session 1"].waitForExistence(timeout: 10))
         XCTAssertTrue(app.buttons["saveEntry"].exists)
-        let remove = app.buttons["Remove session"]
+        let remove = app.buttons["removeSession1"]
         for _ in 0..<6 {
             if remove.exists && remove.isHittable { break }
             app.swipeUp()
@@ -629,13 +440,189 @@ final class TracyUITests: XCTestCase {
     }
 
     @MainActor
+    func testSwitchProjectFromCheckoutMenu() throws {
+        let app = XCUIApplication()
+        app.launchArguments = testArguments + ["--ui-projects"]
+        app.launchEnvironment["TRACY_UI_JOURNAL"] = UUID().uuidString
+        launch(app)
+        let options = app.buttons["sessionActionOptions"]
+        XCTAssertTrue(reveal(options, in: app))
+        options.tap()
+        let switchProject = app.buttons["Switch project"]
+        XCTAssertTrue(switchProject.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Check out at a different time"].exists)
+        XCTAssertFalse(app.buttons["saveSessionAction"].exists)
+        switchProject.tap()
+        let save = app.buttons["saveSessionAction"]
+        XCTAssertTrue(save.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["sessionProject"].label.contains("Project Y"))
+        save.tap()
+        XCTAssertTrue(save.waitForNonExistence(timeout: 10))
+        XCTAssertEqual(app.buttons["quickAction"].label, "Check out now")
+        try assertVisibleProjects(["Project X", "Project Y"], in: app)
+    }
+
+    @MainActor
+    func testPrependBeforeRunningProject() throws {
+        let app = XCUIApplication()
+        app.launchArguments = testArguments + ["--ui-projects"]
+        app.launchEnvironment["TRACY_UI_JOURNAL"] = UUID().uuidString
+        launch(app)
+        let options = app.buttons["sessionActionOptions"]
+        XCTAssertTrue(reveal(options, in: app))
+        options.tap()
+        let prepend = app.buttons["Prepend time"]
+        XCTAssertTrue(prepend.waitForExistence(timeout: 5))
+        prepend.tap()
+        let preview = app.staticTexts["prependPreview"]
+        XCTAssertTrue(preview.waitForExistence(timeout: 5))
+        XCTAssertEqual(preview.label, "08:00 – 08:30")
+        XCTAssertTrue(app.buttons["sessionProject"].label.contains("Project Y"))
+        app.buttons["saveSessionAction"].tap()
+        XCTAssertTrue(preview.waitForNonExistence(timeout: 10))
+        XCTAssertEqual(app.buttons["quickAction"].label, "Check out now")
+        try assertVisibleProjects(["Project Y", "Project X"], in: app)
+    }
+
+    @MainActor
+    func testCheckoutAndReviewProjectTotalsAfterRelaunch() throws {
+        let app = XCUIApplication()
+        app.launchArguments = testArguments + ["--ui-projects"]
+        app.launchEnvironment["TRACY_UI_JOURNAL"] = UUID().uuidString
+        launch(app)
+        let options = app.buttons["sessionActionOptions"]
+        let save = app.buttons["saveSessionAction"]
+        func selectOption(_ title: String) {
+            XCTAssertTrue(reveal(options, in: app))
+            options.tap()
+            let action = app.buttons[title]
+            XCTAssertTrue(action.waitForExistence(timeout: 5))
+            action.tap()
+            XCTAssertTrue(save.waitForExistence(timeout: 5))
+            save.tap()
+            XCTAssertTrue(save.waitForNonExistence(timeout: 10))
+        }
+        selectOption("Prepend time")
+        selectOption("Check out at a different time")
+        launch(app, restarting: true)
+        XCTAssertTrue(app.staticTexts["heroBillable"].waitForExistence(timeout: 15))
+        // 08:00–08:30 Y, 08:30–18:00 X less the 30-minute automatic break.
+        let lists = app.collectionViews.allElementsBoundByIndex
+        let details = try XCTUnwrap(lists.first { $0.identifier == "todayDetails" } ?? lists.first)
+        // On compact Duo a full swipe to Quick Action can leave the disclosure
+        // under the navigation bar. Tapping there scrolls back to the date.
+        // Bring the disclosure and the two rows below it into the same viewport.
+        let disclosure = details.buttons["projectTimeBreakdown"]
+        let viewport = details.frame
+        let top = viewport.minY + 120
+        let bottom = viewport.maxY - 220
+        for _ in 0..<8 {
+            let frame = disclosure.exists ? disclosure.frame : nil
+            if let frame, frame.minY >= top, frame.maxY <= bottom, disclosure.isHittable { break }
+            let up = (frame?.minY ?? bottom) >= top
+            let start = details.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: up ? 0.65 : 0.4))
+            let end = details.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: up ? 0.4 : 0.65))
+            start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.2)
+        }
+        XCTAssertTrue(disclosure.isHittable)
+        XCTAssertGreaterThanOrEqual(disclosure.frame.minY, top)
+        XCTAssertLessThanOrEqual(disclosure.frame.maxY, bottom)
+        disclosure.tap()
+        func projectRows() throws -> [[String]] {
+            func values(_ node: any XCUIElementSnapshot) -> [String] {
+                let text = [node.label, node.value as? String ?? ""]
+                return text + node.children.flatMap { values($0) }
+            }
+            func rows(_ node: any XCUIElementSnapshot) -> [[String]] {
+                if node.elementType == .cell { return [values(node)] }
+                return node.children.flatMap { rows($0) }
+            }
+            return rows(try details.snapshot())
+        }
+        let rows = try projectRows()
+        for (project, duration) in [("Project X", "9h 0m"), ("Project Y", "0h 30m")] {
+            XCTAssertTrue(rows.contains { $0.contains(project) && $0.contains(duration) },
+                          "Expected \(project) with \(duration) in \(rows)")
+        }
+        disclosure.tap()
+        XCTAssertTrue(disclosure.isHittable)
+        let collapsedRows = try projectRows()
+        XCTAssertFalse(collapsedRows.contains { $0.contains("Project X") && $0.contains("9h 0m") })
+        XCTAssertFalse(collapsedRows.contains { $0.contains("Project Y") && $0.contains("0h 30m") })
+        XCTAssertTrue(reveal(app.buttons["quickAction"], in: app))
+        XCTAssertEqual(app.buttons["quickAction"].label, "Check in again")
+    }
+
+    @MainActor
+    private func revealEditorButton(_ identifier: String, in app: XCUIApplication) throws -> XCUIElement {
+        let form = app.collectionViews["entryForm"]
+        XCTAssertTrue(form.waitForExistence(timeout: 10))
+        let button = form.buttons[identifier]
+        // A fast swipe can leave the row behind the sheet toolbar on iPad,
+        // where XCTest still considers it hittable. Scroll only the editor.
+        let top = app.buttons["saveEntry"].frame.maxY + 12
+        let bottom = form.frame.maxY - 12
+        var visibleButton: XCUIElement?
+        for attempt in 0...8 {
+            let frame = button.exists ? button.frame : nil
+            if let frame, frame.minY >= top, frame.maxY <= bottom, button.isHittable {
+                visibleButton = button
+                break
+            }
+            if attempt == 8 { break }
+            let up = (frame?.minY ?? bottom) >= top
+            let from = form.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: up ? 0.7 : 0.4))
+            let to = form.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: up ? 0.4 : 0.7))
+            from.press(forDuration: 0.05, thenDragTo: to, withVelocity: .slow, thenHoldForDuration: 0.2)
+        }
+        return try XCTUnwrap(visibleButton, "Could not fully reveal \(identifier) inside the entry editor.")
+    }
+
+    @MainActor
+    func testAddSessionAfterManuallyEnteredRange() throws {
+        let app = XCUIApplication()
+        app.launchArguments = testArguments + ["--ui-projects", "--ui-completed-day"]
+        app.launchEnvironment["TRACY_UI_JOURNAL"] = UUID().uuidString
+        launch(app)
+        XCTAssertTrue(reveal(app.buttons["editToday"], in: app))
+        app.buttons["editToday"].tap()
+        let addSession = try revealEditorButton("addSession", in: app)
+        XCTAssertTrue(addSession.isEnabled)
+        addSession.tap()
+        let project = try revealEditorButton("sessionProject2", in: app)
+        XCTAssertTrue(project.label.contains("Project Y"))
+        app.buttons["saveEntry"].tap()
+        XCTAssertTrue(app.collectionViews["entryForm"].waitForNonExistence(timeout: 10))
+        XCTAssertTrue(reveal(app.buttons["quickAction"], in: app))
+        XCTAssertEqual(app.buttons["quickAction"].label, "Check out now")
+    }
+
+    @MainActor
+    func testAddProjectSessionFromEntryEditor() throws {
+        let app = XCUIApplication()
+        app.launchArguments = testArguments + ["--ui-projects", "--ui-closed-sessions"]
+        app.launchEnvironment["TRACY_UI_JOURNAL"] = UUID().uuidString
+        launch(app)
+        XCTAssertTrue(self.reveal(app.buttons["editToday"], in: app))
+        app.buttons["editToday"].tap()
+        XCTAssertTrue(app.staticTexts["Session 1"].waitForExistence(timeout: 10))
+
+        let addSession = try revealEditorButton("addSession", in: app)
+        XCTAssertTrue(addSession.isEnabled)
+        addSession.tap()
+        let secondProject = try revealEditorButton("sessionProject2", in: app)
+        XCTAssertTrue(app.staticTexts["Session 2"].waitForExistence(timeout: 5))
+        XCTAssertTrue(secondProject.label.contains("Project Y"))
+    }
+
+    @MainActor
     func testAppearanceAndAccessibility() throws {
         let app = XCUIApplication()
         app.launchArguments = [
             "--ui-testing", "-AppleLanguages", "(en)", "-AppleLocale", "en_US",
             "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL",
         ]
-        app.launch()
+        launch(app)
         XCTAssertTrue(app.buttons["Settings"].firstMatch.waitForExistence(timeout: 10))
         app.buttons["Settings"].firstMatch.tap()
         XCTAssertTrue(app.buttons["appearancePicker"].waitForExistence(timeout: 3))

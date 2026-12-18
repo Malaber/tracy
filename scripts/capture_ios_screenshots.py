@@ -7,24 +7,25 @@ import threading
 import json
 import plistlib
 from pathlib import Path
+import re
 import subprocess
 import shutil
 import tempfile
 import sys
+import time
 import zipfile
 
 from PIL import Image, ImageStat
 
+from ensure_ios_runtimes import RUNTIMES, runtime_path
+from verify_ios_results import verify_results
+
 ROOT = Path(__file__).resolve().parents[1]
 IOS = ROOT / "ios/TracyIOS"
 DERIVED_DATA = ROOT / "e2e-artifacts/ios-marketing-derived-data"
-RUNTIMES = {
-    "27.0": ("com.apple.CoreSimulator.SimRuntime.iOS-27-0", "24A434"),
-    "27.1": ("com.apple.CoreSimulator.SimRuntime.iOS-27-1", "24A94232"),
-}
 DEVICES = {
-    "iphone-6.3": ("iPhone 18 Pro", (1206, 2622), "27.0"),
-    "ipad-13": ("iPad Pro 13-inch (M5)", (2064, 2752), "27.0"),
+    "iphone-6.3": ("iPhone 18 Pro", (1206, 2622), "27.2"),
+    "ipad-13": ("iPad Pro 13-inch (M5)", (2064, 2752), "27.2"),
     "iphone-duo-outer": ("iPhone Duo", (1398, 2034), "27.1"),
     "iphone-duo-inner": ("iPhone Duo", (2853, 2007), "27.1"),
 }
@@ -42,7 +43,7 @@ SCENES = (
 )
 
 
-def run(*args, timeout=None):
+def run(*args, timeout=120):
     result = subprocess.run(args, text=True, capture_output=True, timeout=timeout)
     if result.returncode:
         print(result.stdout + result.stderr, file=sys.stderr, flush=True)
@@ -66,31 +67,77 @@ def record_host_resources(path):
                 log.write(f"Resource diagnostic failed: {error}\n")
 
 
-def xcodebuild(log_path, *arguments):
+def xcodebuild(log_path, *arguments, test_run=None):
     """Keep full build logs and surface the failure context in the Actions log."""
+    # Resolve the package graph only at build time. Once the simulator is up,
+    # launch the prebuilt test bundle without loading the Xcode project again.
+    target = (
+        ["-xctestrun", str(test_run)]
+        if test_run is not None
+        else [
+            "-project",
+            str(IOS / "TracyApp.xcodeproj"),
+            "-scheme",
+            "TracyMarketing",
+            "-derivedDataPath",
+            str(DERIVED_DATA),
+            "ARCHS=arm64",
+            "CODE_SIGNING_ALLOWED=NO",
+        ]
+    )
     with log_path.open("w") as log:
         result = subprocess.run(
             [
                 "xcodebuild",
-                "-project",
-                str(IOS / "TracyApp.xcodeproj"),
-                "-scheme",
-                "TracyMarketing",
-                "-derivedDataPath",
-                str(DERIVED_DATA),
+                *target,
                 "-parallel-testing-enabled",
                 "NO",
                 "-collect-test-diagnostics",
                 "never",
-                "CODE_SIGNING_ALLOWED=NO",
                 *arguments,
             ],
             stdout=log,
             stderr=subprocess.STDOUT,
+            timeout=1500 if test_run else 300,
         )
     if result.returncode:
         print("\n".join(log_path.read_text().splitlines()[-80:]), file=sys.stderr, flush=True)
         result.check_returncode()
+
+
+def validated_rgb(source, scene, dimensions):
+    with Image.open(source) as image:
+        if image.size != dimensions:
+            raise ValueError(f"{scene}: expected {dimensions}, got {image.size}")
+        rgb = image.convert("RGB")
+        extrema = rgb.getextrema()
+        if max(high for low, high in extrema) <= 8 or all(low == high for low, high in extrema):
+            raise ValueError(f"Blank or inactive display: {scene}")
+        return rgb
+
+
+def package_transitions(export, evidence):
+    """Keep the original PNG for each step of the Duo editor fold sequence."""
+    evidence.mkdir(parents=True)
+    remaining = set(enumerate((0, 180, 90, 180, 0, 180)))
+    for test in json.loads((export / "manifest.json").read_text()):
+        for attachment in test["attachments"]:
+            name = attachment["suggestedHumanReadableName"]
+            if not name.startswith("Duo-editor-pose-"):
+                continue
+            match = re.fullmatch(r"Duo-editor-pose-(\d+)-(\d+)(?:_[\w-]+)?\.png", name)
+            if not match or attachment["isAssociatedWithFailure"]:
+                raise ValueError(f"Invalid Duo transition: {name}")
+            step, angle = map(int, match.groups())
+            if (step, angle) not in remaining:
+                raise ValueError(f"Duplicate or unexpected Duo transition: {name}")
+            remaining.remove((step, angle))
+            family = "iphone-duo-outer" if angle == 0 else "iphone-duo-inner"
+            source = export / attachment["exportedFileName"]
+            validated_rgb(source, name, DEVICES[family][1])
+            shutil.copyfile(source, evidence / name)
+    if remaining:
+        raise ValueError(f"Missing Duo transitions: {sorted(remaining)}")
 
 
 def package_device(export, destination, dimensions):
@@ -100,19 +147,15 @@ def package_device(export, destination, dimensions):
     for test in json.loads((export / "manifest.json").read_text()):
         for attachment in test["attachments"]:
             name = attachment["suggestedHumanReadableName"]
-            scene = next((s for s in SCENES if name.startswith(f"marketing-{s}")), None)
-            if scene is None:
+            if not name.startswith("marketing-"):
                 continue
+            scene = name.removeprefix("marketing-").split("_", 1)[0].removesuffix(".png")
+            if scene not in SCENES:
+                raise ValueError(f"Unexpected screenshot: {name}")
             if scene in found or attachment["isAssociatedWithFailure"]:
                 raise ValueError(f"Duplicate or failed screenshot: {scene}")
             target = destination / f"{scene}.png"
-            with Image.open(export / attachment["exportedFileName"]) as image:
-                if image.size != dimensions:
-                    raise ValueError(f"{scene}: expected {dimensions}, got {image.size}")
-                rgb = image.convert("RGB")
-                if max(high for low, high in rgb.getextrema()) <= 8:
-                    raise ValueError(f"Blank or inactive display: {scene}")
-                rgb.save(target)
+            validated_rgb(export / attachment["exportedFileName"], scene, dimensions).save(target)
             found[scene] = {
                 "file": target.name,
                 "width": dimensions[0],
@@ -132,35 +175,82 @@ def package_device(export, destination, dimensions):
     return [found[scene] for scene in SCENES]
 
 
-def start_native_capture(identifier, stage):
+def prepare_simulator(identifier):
+    """Keep first-boot migration and app installation outside XCTest's launch deadline."""
+    app = DERIVED_DATA / "Build/Products/Debug-iphonesimulator/Tracy.app"
+    print(f"Waiting for simulator {identifier} to finish booting", flush=True)
+    run("xcrun", "simctl", "bootstatus", identifier, "-b", timeout=480)
+    print(f"Installing Tracy on {identifier}", flush=True)
+    run("xcrun", "simctl", "install", identifier, str(app), timeout=360)
+    run("xcrun", "simctl", "get_app_container", identifier, "de.malaber.tracy", "app")
+
+
+def set_status_bar(identifier):
+    run(
+        "xcrun",
+        "simctl",
+        "status_bar",
+        identifier,
+        "override",
+        "--time",
+        "09:41",
+        "--dataNetwork",
+        "wifi",
+        "--wifiMode",
+        "active",
+        "--wifiBars",
+        "3",
+        "--batteryState",
+        "charged",
+        "--batteryLevel",
+        "100",
+        timeout=30,
+    )
+
+
+def start_native_capture(identifier, *, inner=False):
     """Control the dedicated simulator for the local XCTest runner."""
 
     class CaptureHandler(BaseHTTPRequestHandler):
         def do_GET(self):
             scene = self.path.removeprefix("/")
-            if scene in {"pose/0", "pose/90", "pose/180"}:
-                try:
-                    run(
-                        "xcrun",
-                        "simctl",
-                        "spawn",
-                        identifier,
-                        str(ROOT / "e2e-artifacts/app-store/duo-hinge"),
-                        scene.split("/")[1],
-                    )
-                    self.send_response(200)
-                    self.send_header("Content-Length", "0")
-                    self.end_headers()
-                except Exception as error:
-                    self.send_error(500, str(error))
+            started = time.monotonic()
+            try:
+                self.capture(scene)
+            except (BrokenPipeError, ConnectionResetError) as error:
+                print(f"{scene} disconnected: {error}", file=sys.stderr, flush=True)
+            except Exception as error:
+                print(f"{scene} failed: {error}", file=sys.stderr, flush=True)
+                self.send_error(500, str(error))
+            finally:
+                print(f"{scene} took {time.monotonic() - started:.1f}s", flush=True)
+
+        def capture(self, scene):
+            if inner and scene in {"pose/0", "pose/90", "pose/180"}:
+                run(
+                    "xcrun",
+                    "simctl",
+                    "spawn",
+                    identifier,
+                    str(ROOT / "e2e-artifacts/app-store/duo-hinge"),
+                    scene.split("/")[1],
+                )
+                self.send_response(200)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
                 return
-            pose_image = scene in {"pose-image/0", "pose-image/90", "pose-image/180"}
+            pose_image = inner and scene in {"pose-image/0", "pose-image/90", "pose-image/180"}
             if scene not in SCENES and not pose_image:
                 self.send_error(404)
                 return
-            try:
-                path = stage / f"native-{scene.replace('/', '-')}.png"
-                display = "primary" if scene == "pose-image/0" else "primary-1"
+            print(f"Capturing native frame {scene}", flush=True)
+            if scene == SCENES[0]:
+                set_status_bar(identifier)
+            display = "primary-1" if inner and scene != "pose-image/0" else "primary"
+            # Xcode 27.1 writes a literal "-" for stdout. Use a fresh path for
+            # every pose, then discard the file before sending the original PNG.
+            with tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / "frame.png"
                 run(
                     "xcrun",
                     "simctl",
@@ -169,21 +259,16 @@ def start_native_capture(identifier, stage):
                     "screenshot",
                     f"--display={display}",
                     str(path),
-                    timeout=45,
+                    timeout=120,
                 )
                 data = path.read_bytes()
-                with Image.open(path) as capture:
-                    if max(high for low, high in capture.convert("RGB").getextrema()) <= 8:
-                        raise ValueError(f"Inactive display captured for {scene}")
-                self.send_response(200)
-                self.send_header("Content-Type", "image/png")
-                self.send_header("Content-Length", str(len(data)))
-                self.end_headers()
-                self.wfile.write(data)
-            except BrokenPipeError, ConnectionResetError:
-                return  # Client disconnected; do not try to write a second response.
-            except Exception as error:
-                self.send_error(500, str(error))
+            if not data.startswith(b"\x89PNG\r\n\x1a\n"):
+                raise ValueError(f"Invalid PNG from display {display}")
+            self.send_response(200)
+            self.send_header("Content-Type", "image/png")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
 
         def log_message(self, *_args):
             pass
@@ -215,18 +300,10 @@ def main():
     record_host_resources(resource_log)
     if run("xcodebuild", "-version") != "Xcode 27.1\nBuild version 27A9275":
         raise SystemExit("Screenshot captures require Xcode 27.1 build 27A9275")
-    runtimes = json.loads(run("xcrun", "simctl", "list", "runtimes", "--json"))["runtimes"]
-    for version in {DEVICES[name][2] for name in (args.device or DEVICES)}:
-        identifier, build = RUNTIMES[version]
-        if not any(
-            r["identifier"] == identifier and r["buildversion"] == build and r["isAvailable"]
-            for r in runtimes
-        ):
-            raise SystemExit(f"Screenshot captures require iOS {version} build {build}")
-    output = ROOT / "e2e-artifacts/app-store"
-    output.mkdir(parents=True, exist_ok=True)
+    profiles = args.device or DEVICES
+    bundles = {name: runtime_path(DEVICES[name][2], DEVICES[name][0]) for name in profiles}
     hinge = output / "duo-hinge"
-    if any("duo" in name for name in (args.device or DEVICES)):
+    if any("duo" in name for name in profiles):
         run(
             "xcrun",
             "--sdk",
@@ -250,23 +327,33 @@ def main():
         "generic/platform=iOS Simulator",
         "build-for-testing",
     )
+    test_runs = list((DERIVED_DATA / "Build/Products").glob("TracyMarketing_*-arm64.xctestrun"))
+    if len(test_runs) != 1:
+        raise RuntimeError(f"Expected one TracyMarketing test run, found {test_runs}")
     manifest = {
         "version": args.version,
         "commit": run("git", "rev-parse", "HEAD"),
         "locale": "en-US",
         "xcode": "27.1 (27A9275)",
-        "runtimes": RUNTIMES,
+        "runtimes": {
+            version: [f"com.apple.CoreSimulator.SimRuntime.iOS-{version.replace('.', '-')}", build]
+            for version, build in RUNTIMES.items()
+        },
         "content": "Synthetic local UI-test data; real app screens, no live account",
         "devices": {},
     }
     with tempfile.TemporaryDirectory(dir=output, delete=False) as temporary:
         stage = Path(temporary)
         package = stage / "screenshots"
-        for family in args.device or DEVICES:
+        for family in profiles:
             device, dimensions, version = DEVICES[family]
+            test = {
+                "ipad-13": "testCaptureIPad",
+                "iphone-duo-inner": "testCaptureDuoInner",
+            }.get(family, "testCapture")
             print(f"Capturing {family}: {device}", flush=True)
             identifier = run(
-                "xcrun", "simctl", "create", "Tracy marketing", device, RUNTIMES[version][0]
+                "xcrun", "simctl", "create", "Tracy marketing", device, bundles[family]
             )
             result = stage / f"{family}.xcresult"
             capture_server = None
@@ -285,10 +372,9 @@ def main():
                 values = plistlib.loads(preferences.read_bytes()) if preferences.exists() else {}
                 values.update(AppleLanguages=["en"], AppleLocale="en_US")
                 preferences.write_bytes(plistlib.dumps(values))
-                run("xcrun", "simctl", "boot", identifier)
-                run("xcrun", "simctl", "bootstatus", identifier, "-b")
-                run("xcrun", "simctl", "ui", identifier, "appearance", "light")
+                prepare_simulator(identifier)
                 if "duo" in family:
+                    run("xcrun", "simctl", "ui", identifier, "appearance", "light")
                     run(
                         "xcrun",
                         "simctl",
@@ -297,67 +383,55 @@ def main():
                         str(hinge),
                         "180" if family.endswith("inner") else "0",
                     )
-                run(
-                    "xcrun",
-                    "simctl",
-                    "status_bar",
-                    identifier,
-                    "override",
-                    "--time",
-                    # A literal clock stays stable across host time zones.
-                    "09:41",
-                    "--dataNetwork",
-                    "wifi",
-                    "--wifiMode",
-                    "active",
-                    "--wifiBars",
-                    "3",
-                    "--batteryState",
-                    "charged",
-                    "--batteryLevel",
-                    "100",
-                )
-                capture_server = start_native_capture(identifier, stage)
+                capture_server = start_native_capture(identifier, inner=family.endswith("inner"))
+                record_host_resources(resource_log)
+                print(f"Starting {test} on {identifier}", flush=True)
                 xcodebuild(
                     output / f"{family}-build.log",
+                    "-destination-timeout",
+                    "180",
                     "-destination",
                     f"platform=iOS Simulator,id={identifier}",
                     "-resultBundlePath",
                     str(result),
-                    "-only-testing:TracyMarketingTests/MarketingScreenshots/"
-                    + ("testCaptureDuoInner" if family.endswith("inner") else "testCapture"),
+                    "-test-timeouts-enabled",
+                    "YES",
+                    "-default-test-execution-time-allowance",
+                    "1200",
+                    f"-only-testing:TracyMarketingTests/MarketingScreenshots/{test}",
                     "test-without-building",
+                    test_run=test_runs[0],
                 )
-                export = stage / f"{family}-attachments"
-                run(
-                    "xcrun",
-                    "xcresulttool",
-                    "export",
-                    "attachments",
-                    "--path",
-                    str(result),
-                    "--output-path",
-                    str(export),
-                )
-                manifest["devices"][family] = package_device(
-                    export, package / "en-US" / family, dimensions
-                )
-                if family.endswith("inner"):
-                    evidence = package / "review/duo-transitions"
-                    evidence.mkdir(parents=True)
-                    for test in json.loads((export / "manifest.json").read_text()):
-                        for attachment in test["attachments"]:
-                            name = attachment["suggestedHumanReadableName"]
-                            if name.startswith("Duo-editor-pose-"):
-                                shutil.copyfile(
-                                    export / attachment["exportedFileName"], evidence / name
-                                )
             finally:
                 record_host_resources(resource_log)
                 if capture_server:
                     capture_server.shutdown()
                     capture_server.server_close()
-                run("xcrun", "simctl", "delete", identifier)
+                # Xcode can already have shut the device down. Delete handles
+                # both states, whereas an extra shutdown fails on a stopped one.
+                print(f"Removing the temporary {family} simulator", flush=True)
+                run("xcrun", "simctl", "delete", identifier, timeout=180)
+
+            # The xcresult contains every PNG. Release simulator resources
+            # before decoding and validating full-resolution iPad images.
+            print(f"Exporting and validating {family}", flush=True)
+            verify_results([result], RUNTIMES[version], identifier, {test})
+            export = stage / f"{family}-attachments"
+            run(
+                "xcrun",
+                "xcresulttool",
+                "export",
+                "attachments",
+                "--path",
+                str(result),
+                "--output-path",
+                str(export),
+            )
+            manifest["devices"][family] = package_device(
+                export, package / "en-US" / family, dimensions
+            )
+            if family.endswith("inner"):
+                package_transitions(export, package / "review/duo-transitions")
         (package / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
         suffix = "-" + "-".join(args.device) if args.device else ""
         archive = output / f"tracy-app-store-{args.version}{suffix}.zip"

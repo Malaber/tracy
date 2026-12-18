@@ -22,3 +22,14 @@ public struct ProjectAllocation: Codable, Equatable, Sendable {
     public var minutes: Int
     public init(projectId: Int, minutes: Int) { self.projectId = projectId; self.minutes = minutes }
 }
+
+public struct ProjectTime: Equatable, Identifiable, Sendable {
+    public var projectId: Int?
+    public var minutes: Int
+    public var id: String { projectId.map { "project-\($0)" } ?? "unassigned" }
+
+    public init(projectId: Int?, minutes: Int) {
+        self.projectId = projectId
+        self.minutes = minutes
+    }
+}

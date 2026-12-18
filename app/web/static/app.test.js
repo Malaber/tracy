@@ -6,6 +6,8 @@ import {
   monthForecast,
   calculateDraft,
   calculateSessions,
+  projectTimeBreakdown,
+  prependSession,
   sessionAction,
   projectEntry,
   projectStatistics,
@@ -15,6 +17,7 @@ import {
   needsDefaultBreak,
   parseClock,
   roundUp,
+  shiftDate,
   validateDateRange,
 } from "./app.js";
 
@@ -37,6 +40,31 @@ test("duration helpers preserve signs and rounding", () => {
   assert.equal(formatDuration(-90, { signed: true, decimal: true }), "−1.50 h");
   assert.equal(formatDuration(90, { signed: true, decimal: true }), "+1.50 h");
   assert.match(localISODate(new Date(2026, 6, 18, 12)), /^2026-07-18$/);
+});
+
+test("project breakdown assigns day rounding and the remaining booked time", () => {
+  assert.deepEqual(projectTimeBreakdown({
+    sessions: [
+      { project_id: 3, start: 480, end: 630, break_minutes: null },
+      { project_id: 7, start: 645, end: 700, break_minutes: null },
+    ],
+  }, 210), [
+    { project_id: 3, minutes: 150 },
+    { project_id: 7, minutes: 60 },
+  ]);
+  assert.deepEqual(projectTimeBreakdown({
+    sessions: null,
+    project_allocations: [{ project_id: 7, minutes: 120 }],
+    default_project_id: 3,
+  }, 255), [
+    { project_id: 7, minutes: 120 },
+    { project_id: 3, minutes: 135 },
+  ]);
+  assert.deepEqual(projectTimeBreakdown({
+    sessions: null,
+    project_allocations: [],
+    default_project_id: null,
+  }, 45), [{ project_id: null, minutes: 45 }]);
 });
 
 test("calculateDraft handles breaks, rounding, overnight ranges, and incomplete days", () => {
@@ -103,6 +131,11 @@ test("validateDateRange accepts one or multiple dates and rejects invalid ranges
   assert.throws(() => validateDateRange("", "2026-07-20"), /both a start and end/);
   assert.throws(() => validateDateRange("2026-02-30", "2026-03-02"), /valid calendar/);
   assert.throws(() => validateDateRange("2026-07-20", "2026-07-18"), /on or after/);
+});
+
+test("date navigation shifts full weeks across month and year boundaries", () => {
+  assert.equal(shiftDate("2026-10-12", -7), "2026-10-05");
+  assert.equal(shiftDate("2026-12-29", 7), "2027-01-05");
 });
 
 test("live sign-off applies default breaks, rounding and date guards without mutation", () => {
@@ -198,6 +231,14 @@ test("tracker updates live estimates every minute without saving checkout", asyn
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(element("workDate").value, "2026-10-12");
     assert.equal(element("goToToday").hidden, true);
+    element("previousWeek").click();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(element("workDate").value, "2026-10-05");
+    assert.equal(element("goToToday").hidden, false);
+    element("nextWeek").click();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(element("workDate").value, "2026-10-12");
+    assert.equal(element("goToToday").hidden, true);
     document.querySelector('[data-period="month"]').click();
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(element("monthForecast").hidden, false);
@@ -289,6 +330,200 @@ test("project sessions preserve repeated projects, exclude gaps and deduct only 
   assert.equal(projected.exact,705);
 });
 
+test("overnight switch rounds once and credits a repeated project", () => {
+  const day = { sessions: [{ project_id: 1, start: 1410, end: null, break_minutes: null }] };
+  day.sessions = prependSession(day, 30, 2);
+  day.sessions = sessionAction(day, "switch", 1453, 2);
+  day.sessions = sessionAction(day, "check-out", 1470, 2);
+  assert.deepEqual(calculateSessions(day.sessions, 15), { exact: 90, billable: 90, breakMinutes: 0 });
+  day.sessions = sessionAction(day, "check-out", 1471, 2);
+  const totals = calculateSessions(day.sessions, 15);
+  assert.deepEqual(totals, { exact: 91, billable: 105, breakMinutes: 0 });
+  assert.deepEqual(projectTimeBreakdown(day, totals.billable), [
+    { project_id: 2, minutes: 62 }, { project_id: 1, minutes: 43 },
+  ]);
+});
+
+test("switch and check-in close the previous project at the same minute without mutating it", () => {
+  const entry = { check_in: "08:21", default_project_id: 1, breaks: [{ mode: "duration", duration_minutes: 10 }] };
+  const sessions = sessionAction(entry, "switch", 600, 2);
+  assert.deepEqual(sessions, [
+    { start: 501, end: 600, project_id: 1, break_minutes: 10 },
+    { start: 600, end: null, project_id: 2, break_minutes: null },
+  ]);
+  assert.deepEqual(sessionAction(entry, "check-in", 600, 2), sessions);
+  const resumed = sessionAction({ sessions }, "check-in", 615, 1);
+  assert.equal(sessions[1].end, null);
+  assert.equal(resumed[1].end, 615);
+  assert.equal(resumed[2].start, 615);
+  assert.equal(calculateSessions(resumed).exact, 104);
+  assert.throws(() => sessionAction(entry, "switch", 501, 2), /follow/);
+  assert.throws(() => sessionAction(entry, "switch", 485, 2), /follow/);
+  assert.throws(() => sessionAction({ sessions: [] }, "switch", 600, 2), /Check in/);
+  assert.throws(() => sessionAction({ ...entry, project_allocations: [{}] }, "switch", 600, 2), /manual/);
+});
+
+
+test("prepend inserts time before the day without shifting any later project", () => {
+  const entry = { check_in: "08:21", default_project_id: 1, breaks: [] };
+  const sessions = prependSession(entry, 30, 2);
+  assert.deepEqual(sessions, [
+    { start: 471, end: 501, project_id: 2, break_minutes: null },
+    { start: 501, end: null, project_id: 1, break_minutes: null },
+  ]);
+  const switched = sessionAction({ sessions }, "switch", 601, 3);
+  const earlier = prependSession({ sessions: switched }, 15, 1);
+  assert.deepEqual(earlier.slice(1), switched);
+  assert.equal(earlier[0].start, 456);
+  assert.equal(earlier[0].end, 471);
+  assert.equal(calculateSessions(earlier, 15, 621).exact, 165);
+  assert.throws(() => prependSession(entry, 502, 2), /midnight/);
+  assert.throws(() => prependSession(entry, -5, 2), /positive/);
+  assert.throws(() => prependSession(entry, 1.5, 2), /whole/);
+  assert.throws(() => prependSession({ sessions: [] }, 10, 2), /Check in/);
+  assert.throws(() => prependSession({ sessions: Array.from({ length: 50 }, (_, i) =>
+    ({ start: i + 10, end: i + 11 })) }, 10, 2), /50 sessions/);
+});
+
+test("web autosaves valid day edits and undo restores the previous saved entry", async (t) => {
+  const { JSDOM } = await import("jsdom");
+  const dom = new JSDOM(await fs.readFile(new URL("../templates/index.html", import.meta.url), "utf8"), { url: "https://tracy.example" });
+  const keys = ["document", "location", "fetch", "Date", "setInterval"];
+  const originals = Object.fromEntries(keys.map(key => [key, globalThis[key]]));
+  let now = "2026-10-12T14:00:00Z";
+  let writes = 0;
+  let pendingSave;
+  let rejectStale = false;
+  let entry = {
+    date: "2026-10-12", saved: false, revision: "missing", is_day_off: false,
+    check_in: null, check_out: null, check_out_next_day: false, breaks: [],
+    project_allocations: [], default_project_id: null, sessions: null,
+    project_bookings: [], exact_minutes: null, billable_minutes: null, break_minutes: 0,
+    status: "empty", notes: "",
+  };
+  const stats = {
+    start: "2026-10-01", end: "2026-10-31", weeks: [], project_totals: [],
+    summary: { exact_minutes: 0, billable_minutes: 0, target_minutes: 2400, balance_minutes: -2400,
+      completed_days: 0, expected_workdays: 20, weekend_days: 8, holiday_workdays: 0, day_off_workdays: 0 },
+    days: [{ date: entry.date, weekday: "Monday", is_workday: true, is_weekend: false,
+      is_day_off: false, holiday: null, status: "empty", exact_minutes: 0,
+      billable_minutes: 0, balance_minutes: -480 }],
+  };
+  try {
+    globalThis.document = dom.window.document;
+    globalThis.location = dom.window.location;
+    globalThis.Date = class extends originals.Date {
+      constructor(...args) { super(...(args.length ? args : [now])); }
+    };
+    globalThis.setInterval = () => {};
+    globalThis.fetch = async (url, options = {}) => {
+      if (url.endsWith("/meta")) return { ok: true, json: async () => ({ timezone: "UTC", federal_states: {} }) };
+      if (url.endsWith("/projects")) return { ok: true, json: async () => ({ projects: [], default_project_id: null }) };
+      if (url.endsWith("/preferences")) return { ok: true, json: async () => ({ federal_state: "DE", rounding_minutes: 15, daily_target_minutes: 480 }) };
+      if (url.includes("/statistics?")) return { ok: true, json: async () => structuredClone(stats) };
+      if (url.includes("/entries/") && options.method === "PUT") {
+        assert.equal(options.headers["If-Match"], entry.revision);
+        if (pendingSave) await pendingSave.promise;
+        if (rejectStale) return { ok: false, status: 409, json: async () => ({ detail: "Stale revision" }) };
+        entry = { ...entry, ...JSON.parse(options.body), saved: true, revision: `r${++writes}` };
+        return { ok: true, json: async () => structuredClone(entry) };
+      }
+      if (url.includes("/entries/")) return { ok: true, json: async () => structuredClone(entry) };
+      throw new Error(`Unexpected request: ${url}`);
+    };
+    await import(`./app.js?autosave-test=${originals.Date.now()}`);
+    const el = id => document.getElementById(id);
+    // Only the debounce uses a timer. The in-memory API settles in microtasks.
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const advance = async (ms = 0) => {
+      t.mock.timers.tick(ms);
+      await new Promise(resolve => setImmediate(resolve));
+    };
+    await advance();
+    assert.equal(el("saveStatus").textContent, "Ready — changes save automatically");
+    el("notes").value = "First note";
+    el("notes").dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+    await advance(649);
+    assert.equal(writes, 0);
+    await advance(1);
+    assert.equal(writes, 1);
+    assert.equal(entry.notes, "First note");
+    assert.equal(el("undoEntry").disabled, false, el("saveStatus").textContent);
+
+    el("checkIn").value = "08:00";
+    el("checkIn").dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+    await advance(650);
+    assert.equal(writes, 2);
+    assert.equal(entry.check_in, "08:00");
+
+    el("undoEntry").click();
+    await advance();
+    assert.equal(writes, 3);
+    assert.equal(entry.check_in, null);
+    assert.equal(entry.notes, "First note");
+    assert.equal(el("checkIn").value, "");
+    assert.equal(el("undoEntry").disabled, true);
+    assert.equal(el("saveStatus").textContent, "Last save undone");
+
+    el("notes").value = "Another saved note";
+    el("notes").dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+    await advance(650);
+    assert.equal(writes, 4);
+    assert.equal(entry.notes, "Another saved note");
+
+    el("notes").value = "Unsaved note";
+    el("notes").dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+    el("undoEntry").click();
+    await advance(650);
+    assert.equal(el("saveStatus").textContent, "Unsaved changes discarded");
+    assert.equal(writes, 4);
+    assert.equal(el("notes").value, "Another saved note");
+    assert.equal(el("undoEntry").disabled, false, el("saveStatus").textContent);
+
+    el("undoEntry").click();
+    await advance();
+    assert.equal(el("saveStatus").textContent, "Last save undone");
+    assert.equal(writes, 5);
+    assert.equal(el("notes").value, "First note");
+    assert.equal(el("undoEntry").disabled, true);
+    // Let the second debounce fire while the first write is blocked. The next
+    // request must use the new revision and keep the latest text in the editor.
+    const typeNote = value => {
+      el("notes").value = value;
+      el("notes").dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+    };
+    pendingSave = Promise.withResolvers();
+    typeNote("In flight");
+    await advance(650);
+    assert.equal(el("saveEntry").disabled, true);
+    typeNote("Newer edit");
+    await advance(650);
+    assert.equal(writes, 5);
+    pendingSave.resolve();
+    pendingSave = null;
+    await advance();
+    assert.equal(entry.notes, "In flight");
+    assert.equal(el("notes").value, "Newer edit");
+    await advance();
+    assert.equal(writes, 7);
+    assert.equal(entry.notes, "Newer edit");
+
+    rejectStale = true;
+    typeNote("Preserve on conflict");
+    el("previousWeek").click();
+    await advance(650);
+    assert.equal(writes, 7);
+    assert.equal(el("workDate").value, entry.date);
+    assert.equal(el("notes").value, "Preserve on conflict");
+    assert.equal(el("saveStatus").textContent, "Save failed — your changes are still here");
+  } finally {
+    for (const [key, value] of Object.entries(originals)) {
+      if (value === undefined) delete globalThis[key]; else globalThis[key] = value;
+    }
+    dom.window.close();
+  }
+});
+
 
 test("session UI saves chosen project and time, renders editable sessions, and keeps revision headers", async () => {
   const { JSDOM } = await import("jsdom");
@@ -325,6 +560,13 @@ test("session UI saves chosen project and time, renders editable sessions, and k
     const el=id=>document.getElementById(id);
     for(const [action,time,project] of [["In","08:00","1"],["Out","10:30","1"],["In","10:45","2"],["Out","19:00","2"],["In","19:30","1"],["Out","20:00","1"]]) {
       el(`check${action}Options`).click();
+      if (action === "Out") {
+        assert.equal(el("sessionActionDialog").open, false);
+        assert.equal(el("checkoutMenu").hidden, false);
+        assert.equal(el("switchProject").hidden, false);
+        el("checkoutAtTime").click();
+        assert.equal(el("checkoutMenu").hidden, true);
+      }
       assert.equal(el("sessionActionDialog").open,true);
       assert.ok(!el("sessionActionProject").textContent.includes("Archived"));
       el("sessionActionProject").value=project;
@@ -355,6 +597,39 @@ test("session UI saves chosen project and time, renders editable sessions, and k
     assert.equal(entry.sessions[0].start,465);
     assert.equal(entry.sessions.at(-1).end,1215);
     assert.equal(entry.sessions[1].start,645);
+    el("addSession").click();
+    assert.equal(el("sessionList").children.length,4);
+    const added = el("sessionList").lastElementChild;
+    assert.equal(added.querySelector("select").value,"2");
+    assert.equal(added.querySelector(".session-start").value,"20:15");
+    assert.equal(added.querySelector(".session-end").value,"");
+    assert.equal(el("addSession").disabled,true);
+    added.querySelector(".session-end").value="20:45";
+    added.querySelector(".session-end").dispatchEvent(new dom.window.Event("input",{bubbles:true}));
+    assert.equal(el("addSession").disabled,false);
+    el("saveEntry").click();
+    for(let i=0;i<30 && (writes<9 || el("saveEntry").disabled);i++) await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(writes,9);
+    assert.equal(el("saveEntry").disabled,false);
+    assert.deepEqual(entry.sessions.at(-1),{project_id:2,start:1215,end:1245,break_minutes:null});
+
+    el("checkOutOptions").click();
+    assert.equal(el("switchProject").hidden, true);
+    el("prependTime").click();
+    assert.equal(el("prependMinutes").value, "30");
+    assert.equal(el("sessionActionProject").value, "2");
+    assert.equal(el("prependPreview").textContent, "07:15 – 07:45");
+    el("prependMinutes").value = "999";
+    el("prependMinutes").dispatchEvent(new dom.window.Event("input"));
+    assert.equal(el("confirmSessionAction").disabled, true);
+    el("prependMinutes").value = "20";
+    el("prependMinutes").dispatchEvent(new dom.window.Event("input"));
+    assert.equal(el("confirmSessionAction").disabled, false);
+    el("sessionActionForm").dispatchEvent(new dom.window.Event("submit", { cancelable: true }));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(entry.sessions[0], { project_id: 2, start: 445, end: 465, break_minutes: null });
+    assert.equal(el("checkIn").value, "07:25");
+    assert.equal(el("checkOut").value, "20:45");
   } finally {
     for(const [key,value] of Object.entries(originals)) { if(value===undefined) delete globalThis[key]; else globalThis[key]=value; }
     dom.window.close();

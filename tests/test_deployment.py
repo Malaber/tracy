@@ -9,6 +9,8 @@ def test_ci_and_release_workflows_publish_expected_tags():
     assert "python -m invoke flake8-check" in ci
     assert "python -m invoke test-python" in ci
     assert "python -m invoke check-js" in ci
+    assert "python -m invoke install-browser" in ci
+    assert "E2E_BROWSER_CHANNEL" not in ci
     assert "python -m invoke browser-e2e" in ci
     assert "passkey-browser-e2e" in ci
     assert "linux/amd64" in ci and "linux/arm64" in ci

@@ -87,6 +87,7 @@ export function projectEntry(entry, { date, clock }, rounding = 15) {
 }
 
 export function calculateSessions(sessions, rounding = 15, now = null) {
+  if (sessions.length > 50) throw new Error("Use at most 50 sessions.");
   let exact = 0, breakMinutes = 0, previousEnd = 0;
   for (const [index, session] of sessions.entries()) {
     if (!Number.isInteger(session.start) || session.start < 0 || session.start >= 2880
@@ -105,24 +106,87 @@ export function calculateSessions(sessions, rounding = 15, now = null) {
   return { exact, billable: roundUp(exact, rounding), breakMinutes };
 }
 
-export function sessionAction(entry, action, minute, projectId) {
-  let sessions = structuredClone(entry.sessions ?? []);
-  if (entry.sessions == null && entry.check_in) {
-    if (entry.project_allocations?.length) throw new Error("This day has manual project bookings. Keep editing it in the day form; start timed sessions on a new day.");
-    const breaks = entry.breaks.reduce((sum, item) => sum + (item.mode === "duration" ? item.duration_minutes : (parseClock(item.end) - parseClock(item.start) + 1440) % 1440), 0);
-    sessions = [{ start: parseClock(entry.check_in), end: entry.check_out ? parseClock(entry.check_out) + (entry.check_out_next_day ? 1440 : 0) : null, project_id: entry.default_project_id, break_minutes: entry.breaks.length && entry.breaks.every(item => item.automatic) ? null : breaks || (entry.check_out ? 0 : null) }];
+export function projectTimeBreakdown(entry, billableMinutes, currentMinute = null) {
+  const minutesByProject = new Map();
+  const add = (projectId, minutes) => {
+    if (minutes > 0) minutesByProject.set(projectId ?? null, (minutesByProject.get(projectId ?? null) || 0) + minutes);
+  };
+
+  if (entry?.sessions != null) {
+    let exact = 0;
+    let lastProjectId = null;
+    for (const [index, session] of entry.sessions.entries()) {
+      const end = session.end ?? (index === entry.sessions.length - 1 ? currentMinute : null);
+      if (end == null || end <= session.start) continue;
+      const span = end - session.start;
+      const deduction = session.break_minutes ?? (span > 360 ? 30 : 0);
+      if (deduction >= span) continue;
+      const sessionMinutes = span - deduction;
+      add(session.project_id, sessionMinutes);
+      exact += sessionMinutes;
+      lastProjectId = session.project_id ?? null;
+    }
+    if (exact > 0 && billableMinutes != null) add(lastProjectId, billableMinutes - exact);
+  } else {
+    const bookings = entry?.project_allocations ?? [];
+    let explicitlyBooked = 0;
+    for (const booking of bookings) {
+      add(booking.project_id, booking.minutes);
+      explicitlyBooked += booking.minutes;
+    }
+    add(entry?.default_project_id, Math.max(0, (billableMinutes ?? explicitlyBooked) - explicitlyBooked));
   }
+
+  return [...minutesByProject.entries()].map(([projectId, minutes]) => ({ project_id: projectId, minutes }));
+}
+
+function editableSessions(entry) {
+  if (entry.sessions != null) return structuredClone(entry.sessions);
+  if (entry.project_allocations?.length) throw new Error("This day has manual project bookings. Keep editing it in the day form; start timed sessions on a new day.");
+  if (!entry.check_in) return [];
+  const breaks = entry.breaks.reduce((sum, item) => sum + (item.mode === "duration"
+    ? item.duration_minutes : (parseClock(item.end) - parseClock(item.start) + 1440) % 1440), 0);
+  return [{
+    start: parseClock(entry.check_in),
+    end: entry.check_out ? parseClock(entry.check_out) + (entry.check_out_next_day ? 1440 : 0) : null,
+    project_id: entry.default_project_id ?? null,
+    break_minutes: entry.breaks.length && entry.breaks.every(item => item.automatic) ? null : breaks || (entry.check_out ? 0 : null),
+  }];
+}
+
+export function sessionAction(entry, action, minute, projectId) {
+  const sessions = editableSessions(entry);
   const last = sessions.at(-1);
   if (action === "check-out") {
     if (!last) throw new Error("Check in before checking out.");
     last.end = minute;
     last.project_id = projectId;
   } else {
-    if (last && last.end == null) throw new Error("Check out of the current session first.");
+    if (last && last.end == null) {
+      if (last.project_id === projectId) throw new Error("Already working on this project. Check out or choose a different project.");
+      last.end = minute;
+    } else if (action === "switch") {
+      throw new Error("Check in before switching projects.");
+    }
     sessions.push({start: minute, end: null, project_id: projectId, break_minutes: null});
   }
   calculateSessions(sessions);
   return sessions;
+}
+
+export function prependSession(entry, minutes, projectId) {
+  const sessions = editableSessions(entry);
+  const end = sessions[0]?.start;
+  if (end == null) throw new Error("Check in before prepending time.");
+  if (!Number.isInteger(minutes) || minutes < 1) throw new Error("Enter a positive number of whole minutes.");
+  if (minutes > end) throw new Error("The new session cannot start before midnight on this workday.");
+  sessions.unshift({ start: end - minutes, end, project_id: projectId, break_minutes: null });
+  calculateSessions(sessions);
+  return sessions;
+}
+
+function sessionClock(minute) {
+  return minute == null ? "" : `${String(Math.floor(minute % 1440 / 60)).padStart(2, "0")}:${String(minute % 60).padStart(2, "0")}`;
 }
 
 export function dayProgress(minutes) {
@@ -204,7 +268,7 @@ function dateFromISO(value) {
   return new Date(`${value}T12:00:00`);
 }
 
-function shiftDate(value, days) {
+export function shiftDate(value, days) {
   const date = dateFromISO(value);
   date.setDate(date.getDate() + days);
   return localISODate(date);
@@ -278,6 +342,15 @@ const state = {
   meta: { federal_states: {} },
   period: "month",
   statisticsAnchor: localISODate(),
+  autoSaveTimer: null,
+  savePromise: null,
+  saveAgain: false,
+  isRenderingEntry: false,
+  entryBusy: false,
+  formValid: true,
+  dirty: false,
+  editVersion: 0,
+  undoByDate: new Map(),
 };
 
 const byId = (id) => document.getElementById(id);
@@ -294,6 +367,56 @@ function showFormError(message = "") {
   const error = byId("formError");
   error.textContent = message;
   error.hidden = !message;
+}
+
+function setSaveStatus(message) {
+  byId("saveStatus").textContent = message;
+}
+
+function updateUndoButton() {
+  byId("undoEntry").disabled = Boolean(state.savePromise || state.entryBusy)
+    || (!state.dirty && !state.undoByDate.has(state.currentDate));
+  byId("undoEntry").setAttribute("aria-label", state.dirty ? "Discard unsaved changes" : "Undo last save");
+}
+
+function setEntryBusy(busy) {
+  state.entryBusy = busy;
+  document.querySelector(".entry-card").inert = busy;
+  byId("sessionActionForm").inert = busy;
+  updateUndoButton();
+}
+
+function scheduleAutoSave() {
+  if (state.isRenderingEntry || state.entryBusy || !state.entry) return;
+  state.editVersion += 1;
+  state.dirty = true;
+  clearTimeout(state.autoSaveTimer);
+  state.autoSaveTimer = null;
+  if (!state.formValid) {
+    setSaveStatus("Fix errors before saving.");
+    updateUndoButton();
+    return;
+  }
+  setSaveStatus("Unsaved changes");
+  updateUndoButton();
+  state.autoSaveTimer = setTimeout(() => {
+    state.autoSaveTimer = null;
+    saveEntry({ auto: true });
+  }, 650);
+}
+
+async function flushAutoSave() {
+  while (true) {
+    clearTimeout(state.autoSaveTimer);
+    state.autoSaveTimer = null;
+    if (!state.formValid) return false;
+    if (state.savePromise) {
+      if (!await state.savePromise) return false;
+      continue;
+    }
+    if (!state.dirty) return true;
+    if (!await saveEntry({ auto: true })) return false;
+  }
 }
 
 function updateDateHeading() {
@@ -353,23 +476,30 @@ function addBreakRow(item = { mode: "duration", duration_minutes: 30, start: "",
       values.className = "break-values range-inputs";
       values.innerHTML = `<input class="break-start" type="time" step="60" aria-label="Break start" value="${escapeHtml(item.start ?? "")}"><input class="break-end" type="time" step="60" aria-label="Break end" value="${escapeHtml(item.end ?? "")}">`;
     }
-    values.querySelectorAll("input").forEach((input) => input.addEventListener("input", () => { row.dataset.automatic = "false"; updateLiveSummary(); }));
+    values.querySelectorAll("input").forEach((input) => input.addEventListener("input", () => {
+      row.dataset.automatic = "false";
+      updateLiveSummary();
+      scheduleAutoSave();
+    }));
   };
   mode.addEventListener("change", () => {
     row.dataset.automatic = "false";
     item = { mode: mode.value, duration_minutes: 30, start: "", end: "" };
     renderFields();
     updateLiveSummary();
+    scheduleAutoSave();
   });
   row.querySelector(".remove-break").addEventListener("click", () => {
     row.remove();
     updateEmptyBreaks();
     updateLiveSummary();
+    scheduleAutoSave();
   });
   renderFields();
   byId("breakList").append(row);
   updateEmptyBreaks();
   updateLiveSummary();
+  scheduleAutoSave();
 }
 
 function updateEmptyBreaks() {
@@ -405,6 +535,7 @@ function collectDraft() {
 }
 
 function updateLiveSummary() {
+  byId("addTimedSession").hidden = true;
   try {
     let draft = collectDraft();
     if (draft.check_in && draft.check_out && parseClock(draft.check_out) + (draft.check_out_next_day ? 1440 : 0) - parseClock(draft.check_in) <= 360) {
@@ -430,6 +561,9 @@ function updateLiveSummary() {
       breaks: draft.breaks,
       rounding: state.preferences.rounding_minutes,
     }));
+    const now = serverNow();
+    const currentMinute = projection ? parseClock(now.clock) : null;
+    renderProjectTimeBreakdown(draft, calculated.billable, currentMinute);
     if (draft.sessions != null) {
       [...byId("sessionList").children].forEach((row, index) => {
         const session = draft.sessions[index];
@@ -458,8 +592,11 @@ function updateLiveSummary() {
     const project = state.projects.projects.find(item => item.id === draft.default_project_id);
     byId("bookingSummary").textContent = `${formatDuration(booked)} explicitly booked · ${formatDuration(remaining)} ${project ? "to " + project.name : "unassigned"}`;
     if (calculated.billable != null && draft.check_out && booked > calculated.billable) throw new Error("Project bookings exceed this day's billable time.");
+    byId("addTimedSession").hidden = !(draft.sessions == null && draft.check_in && draft.check_out && !draft.project_allocations.length);
+    state.formValid = true;
     showFormError();
   } catch (error) {
+    state.formValid = false;
     byId("breakDeduction").textContent = "";
     byId("billableHours").textContent = "—";
     byId("exactDuration").textContent = "—";
@@ -467,10 +604,31 @@ function updateLiveSummary() {
     byId("dayProgress").style.width = "0%";
     byId("dayProgressTrack").setAttribute("aria-valuenow", "0");
     byId("dayProgressText").textContent = "— / 8 h";
+    byId("projectTimeBreakdown").hidden = true;
     showFormError(error.message);
   }
   if (state.weekData) renderWeekSummary(state.weekData);
   if (state.statisticsData) renderStatistics(state.statisticsData);
+}
+
+function renderProjectTimeBreakdown(entry, billableMinutes, currentMinute) {
+  const details = byId("projectTimeBreakdown");
+  const projects = projectTimeBreakdown(entry, billableMinutes, currentMinute)
+    .sort((left, right) => right.minutes - left.minutes);
+  const list = byId("projectTimeList");
+  list.replaceChildren();
+  for (const item of projects) {
+    const row = document.createElement("div");
+    row.className = "project-time-row";
+    const name = state.projects.projects.find(project => project.id === item.project_id)?.name ?? "Unassigned";
+    const label = document.createElement("span");
+    label.textContent = name;
+    const duration = document.createElement("strong");
+    duration.textContent = formatDuration(item.minutes);
+    row.append(label, duration);
+    list.append(row);
+  }
+  details.hidden = projects.length === 0;
 }
 
 function renderProjectOptions(select, selected) {
@@ -478,6 +636,14 @@ function renderProjectOptions(select, selected) {
     .filter(item => !item.archived || item.id === selected)
     .map(item => `<option value="${item.id}">${escapeHtml(item.name)}${item.archived ? " (archived)" : ""}</option>`).join("");
   select.value = selected || "";
+}
+
+function currentProject(entry) {
+  return entry.sessions != null ? entry.sessions.at(-1)?.project_id ?? null : entry.default_project_id ?? null;
+}
+
+function otherProject(excluded) {
+  return state.projects.projects.find(project => !project.archived && project.id !== excluded)?.id ?? null;
 }
 
 function collectBookings() {
@@ -494,8 +660,10 @@ function addBookingRow(item = {}) {
   renderProjectOptions(row.querySelector("select"), item.project_id);
   row.querySelector("select").querySelector('option[value=""]').textContent = "Choose project";
   row.querySelector("input").value = (item.minutes ?? 120) / 60;
-  row.addEventListener("input", updateLiveSummary);
-  row.querySelector("button").onclick = () => { row.remove(); updateLiveSummary(); };
+  const updateBooking = () => { updateLiveSummary(); scheduleAutoSave(); };
+  row.addEventListener("input", updateBooking);
+  row.addEventListener("change", updateBooking);
+  row.querySelector("button").onclick = () => { row.remove(); updateLiveSummary(); scheduleAutoSave(); };
   byId("bookingList").append(row);
 }
 
@@ -519,6 +687,7 @@ function renderProjects() {
   const selected = state.entry?.saved ? Number(byId("dayProject").value) || null : state.projects.default_project_id;
   renderProjectOptions(byId("dayProject"), selected);
   for (const row of byId("bookingList").children) renderProjectOptions(row.querySelector("select"), Number(row.querySelector("select").value));
+  for (const select of byId("sessionList").querySelectorAll("select")) renderProjectOptions(select, Number(select.value) || null);
   updateLiveSummary();
 }
 
@@ -535,8 +704,8 @@ function setupProjects() {
   byId("manageProjects").onclick = () => { renderProjects(); byId("projectsDialog").showModal(); };
   byId("closeProjects").onclick = () => byId("projectsDialog").close();
   byId("defaultProject").onchange = event => projectMutation("/projects/default", "PUT", { project_id: Number(event.target.value) || null });
-  byId("dayProject").onchange = updateLiveSummary;
-  byId("addBooking").onclick = () => { addBookingRow(); updateLiveSummary(); };
+  byId("dayProject").onchange = () => { updateLiveSummary(); scheduleAutoSave(); };
+  byId("addBooking").onclick = () => { addBookingRow(); updateLiveSummary(); scheduleAutoSave(); };
   byId("createProjectForm").onsubmit = async event => {
     event.preventDefault();
     if (await projectMutation("/projects", "POST", { name: byId("projectName").value.trim() })) byId("projectName").value = "";
@@ -544,26 +713,40 @@ function setupProjects() {
 }
 
 function renderEntry(entry) {
-  state.entry = entry;
-  renderSessions(entry.sessions);
-  if (entry.date === serverNow().date) state.todayEntry = entry;
-  byId("checkIn").value = entry.check_in || "";
-  byId("checkOut").value = entry.check_out || "";
-  byId("nextDayCheckout").checked = entry.check_out_next_day;
-  byId("notes").value = entry.notes || "";
-  renderProjectOptions(byId("dayProject"), entry.saved ? entry.default_project_id : state.projects.default_project_id);
-  byId("bookingList").replaceChildren();
-  (entry.project_allocations || []).forEach(addBookingRow);
-  byId("breakList").replaceChildren();
-  entry.breaks.forEach(addBreakRow);
-  updateEmptyBreaks();
-  setDayStatus(entry.status, entry.is_day_off);
-  byId("deleteDay").disabled = !entry.saved;
-  const vacationAction = byId("vacationAction");
-  vacationAction.classList.toggle("is-active", entry.is_day_off);
-  vacationAction.setAttribute("aria-pressed", String(Boolean(entry.is_day_off)));
-  vacationAction.textContent = entry.is_day_off ? "Manage vacation" : "Mark vacation";
-  updateLiveSummary();
+  // An undo snapshot belongs to the revision we saved, never a later edit
+  // that arrived from another device while this day was offscreen.
+  if (state.undoByDate.get(state.currentDate)?.revision !== entry.revision) {
+    state.undoByDate.delete(state.currentDate);
+  }
+  state.isRenderingEntry = true;
+  try {
+    state.entry = entry;
+    state.dirty = false;
+    state.formValid = true;
+    if (entry.date === serverNow().date) state.todayEntry = entry;
+    renderSessions(entry.sessions);
+    byId("checkIn").value = entry.check_in || "";
+    byId("checkOut").value = entry.check_out || "";
+    byId("nextDayCheckout").checked = entry.check_out_next_day;
+    byId("notes").value = entry.notes || "";
+    renderProjectOptions(byId("dayProject"), entry.saved ? entry.default_project_id : state.projects.default_project_id);
+    byId("bookingList").replaceChildren();
+    (entry.project_allocations || []).forEach(addBookingRow);
+    byId("breakList").replaceChildren();
+    entry.breaks.forEach(addBreakRow);
+    updateEmptyBreaks();
+    setDayStatus(entry.status, entry.is_day_off);
+    byId("deleteDay").disabled = !entry.saved;
+    const vacationAction = byId("vacationAction");
+    vacationAction.classList.toggle("is-active", entry.is_day_off);
+    vacationAction.setAttribute("aria-pressed", String(Boolean(entry.is_day_off)));
+    vacationAction.textContent = entry.is_day_off ? "Manage vacation" : "Mark vacation";
+    updateLiveSummary();
+  } finally {
+    state.isRenderingEntry = false;
+  }
+  setSaveStatus(entry.saved ? "All changes saved" : "Ready — changes save automatically");
+  updateUndoButton();
 }
 
 async function loadEntry() {
@@ -577,110 +760,366 @@ async function loadEntry() {
 }
 
 async function changeDate(value) {
-  state.currentDate = value;
-  await Promise.all([loadEntry(), loadWeekSummary()]);
+  if (!value || value === state.currentDate || state.entryBusy) return;
+  if (!await flushAutoSave()) {
+    updateDateHeading();
+    showToast(state.formValid ? "This day could not be saved. Keep it open and retry." : "Fix the entry before changing days.");
+    return;
+  }
+  setEntryBusy(true);
+  try {
+    const entry = await api(`/entries/${value}`);
+    state.currentDate = value;
+    updateDateHeading();
+    renderEntry(entry);
+    await loadWeekSummary();
+  } catch (error) {
+    updateDateHeading();
+    showFormError(error.message);
+  } finally {
+    setEntryBusy(false);
+  }
 }
 
-async function saveEntry() {
+function payloadForEntry(entry) {
+  return {
+    sessions: entry.sessions ?? null,
+    check_in: entry.check_in ?? null,
+    check_out: entry.check_out ?? null,
+    check_out_next_day: Boolean(entry.check_out_next_day),
+    breaks: entry.breaks ?? [],
+    notes: entry.notes ?? "",
+    default_project_id: entry.default_project_id ?? null,
+    project_allocations: entry.project_allocations ?? [],
+  };
+}
+
+async function saveEntry({ auto = false } = {}) {
+  if (state.savePromise) {
+    state.saveAgain = true;
+    return state.savePromise;
+  }
+  clearTimeout(state.autoSaveTimer);
+  state.autoSaveTimer = null;
+  if (!state.formValid) {
+    setSaveStatus("Fix errors before saving.");
+    return false;
+  }
+  if (!state.entry || state.entryBusy) return false;
+  if (!state.dirty && state.entry.saved) return true;
+
+  let payload;
+  try {
+    payload = collectDraft();
+  } catch (error) {
+    showFormError(error.message);
+    state.formValid = false;
+    setSaveStatus("Fix errors before saving.");
+    return false;
+  }
+
   const button = byId("saveEntry");
+  const date = state.currentDate;
+  const editVersion = state.editVersion;
+  const previous = structuredClone(state.entry);
   button.disabled = true;
   showFormError();
+  setSaveStatus("Saving…");
+  const request = (async () => {
+    try {
+      const saved = await api(`/entries/${date}`, {
+        method: "PUT",
+        headers: { "If-Match": previous.revision ?? "missing" },
+        body: JSON.stringify(payload),
+      });
+      state.undoByDate.set(date, { previous, revision: saved.revision });
+      state.entry = saved;
+      if (date === serverNow().date) state.todayEntry = saved;
+      if (date === state.currentDate && editVersion === state.editVersion) {
+        if (auto) {
+          // Keep the user's focused editor and caret intact across background saves.
+          state.dirty = false;
+          setDayStatus(saved.status, saved.is_day_off);
+          byId("deleteDay").disabled = false;
+          updateLiveSummary();
+        } else {
+          renderEntry(saved);
+        }
+        setSaveStatus("All changes saved");
+      } else {
+        state.dirty = true;
+        setSaveStatus("Saved — newer changes pending");
+      }
+      updateUndoButton();
+      if (!auto) showToast("Working day saved.");
+      await loadWeekSummary();
+      return true;
+    } catch (error) {
+      if (date === state.currentDate) {
+        showFormError(error.message);
+        setSaveStatus("Save failed — your changes are still here");
+      }
+      state.dirty = true;
+      updateUndoButton();
+      return false;
+    } finally {
+      button.disabled = false;
+      state.savePromise = null;
+      const saveAgain = state.saveAgain && state.dirty && state.formValid;
+      state.saveAgain = false;
+      updateUndoButton();
+      if (saveAgain) {
+        clearTimeout(state.autoSaveTimer);
+        state.autoSaveTimer = setTimeout(() => {
+          state.autoSaveTimer = null;
+          saveEntry({ auto: true });
+        }, 0);
+      }
+    }
+  })();
+  state.savePromise = request;
+  updateUndoButton();
+  return request;
+}
+
+async function undoEntry() {
+  if (state.savePromise || state.entryBusy || !state.entry) return;
+  clearTimeout(state.autoSaveTimer);
+  state.autoSaveTimer = null;
+  state.saveAgain = false;
+  const date = state.currentDate;
+  const discardPendingChanges = state.dirty;
+  const target = discardPendingChanges ? state.entry : state.undoByDate.get(date)?.previous;
+  if (!target) return;
+  if (discardPendingChanges) {
+    renderEntry(target);
+    setSaveStatus("Unsaved changes discarded");
+    return;
+  }
+  setEntryBusy(true);
+  setSaveStatus("Undoing…");
   try {
-    renderEntry(await api(`/entries/${state.currentDate}`, {
-      method: "PUT",
-      headers: { "If-Match": state.entry?.revision ?? "missing" },
-      body: JSON.stringify(collectDraft()),
-    }));
-    showToast("Working day saved.");
+    const headers = { "If-Match": state.entry.revision ?? "missing" };
+    if (target.saved) {
+      renderEntry(await api(`/entries/${date}?restore_snapshot=true`, {
+        method: "PUT", headers, body: JSON.stringify(payloadForEntry(target)),
+      }));
+    } else {
+      await api(`/entries/${date}`, { method: "DELETE", headers });
+      renderEntry({ ...target, is_day_off: state.entry.is_day_off });
+    }
+    state.undoByDate.delete(date);
+    setSaveStatus("Last save undone");
+    showToast("Last save undone.");
     await loadWeekSummary();
   } catch (error) {
     showFormError(error.message);
+    setSaveStatus("Undo failed — your saved data is unchanged");
   } finally {
-    button.disabled = false;
+    setEntryBusy(false);
   }
 }
 
 async function timeAction(action, minute = parseClock(serverNow().clock), projectId = undefined) {
+  if (state.entryBusy || !state.entry) return;
+  if (!await flushAutoSave()) {
+    byId("sessionActionError").textContent = byId("formError").textContent || "Save the current changes first.";
+    return;
+  }
   showFormError();
+  setEntryBusy(true);
   try {
     const draft = collectDraft();
     const entry = { ...state.entry, ...draft };
-    const selected = projectId === undefined ? (action === "check-out" ? (entry.sessions != null ? entry.sessions.at(-1)?.project_id ?? null : entry.default_project_id) : state.projects.default_project_id) : projectId;
-    const sessions = sessionAction(entry, action, minute, selected);
-    renderEntry(await api(`/entries/${state.currentDate}`, {
+    const selected = projectId !== undefined ? projectId
+      : action === "check-out" ? currentProject(entry) : state.projects.default_project_id;
+    const switching = action === "switch" || (action === "check-in" && entry.check_in && !entry.check_out);
+    const sessions = action === "prepend" ? prependSession(entry, minute, selected)
+      : sessionAction(entry, action, minute, selected);
+    const date = state.currentDate;
+    const previous = structuredClone(state.entry);
+    const saved = await api(`/entries/${date}`, {
       method: "PUT", headers: { "If-Match": state.entry?.revision ?? "missing" },
-      body: JSON.stringify({ ...draft, sessions }),
-    }));
+      body: JSON.stringify({ ...draft, sessions, breaks: [], project_allocations: [] }),
+    });
+    state.undoByDate.set(date, { previous, revision: saved.revision });
+    renderEntry(saved);
+    updateUndoButton();
     byId("sessionActionDialog").close();
-    showToast(action === "check-in" ? "Checked in." : "Checked out.");
+    showToast(switching ? "Project switched." : action === "prepend" ? "Earlier session added."
+      : action === "check-in" ? "Checked in." : "Checked out.");
     await loadWeekSummary();
   } catch (error) {
     showFormError(error.message);
     byId("sessionActionError").textContent = error.message;
+  } finally {
+    setEntryBusy(false);
+  }
+}
+
+function setCheckoutMenu(open) {
+  const trigger = byId("checkOutOptions");
+  const menu = byId("checkoutMenu");
+  trigger.setAttribute("aria-expanded", String(open));
+  menu.hidden = !open;
+  if (open) {
+    const active = Boolean(byId("checkIn").value && !byId("checkOut").value);
+    byId("switchProject").hidden = !active;
+    byId("prependTime").hidden = !byId("checkIn").value;
+    menu.querySelector("button:not([hidden])").focus();
+  }
+}
+
+function updatePrependPreview() {
+  const minutes = byId("prependMinutes").valueAsNumber;
+  const preview = byId("prependPreview");
+  const confirm = byId("confirmSessionAction");
+  try {
+    const [first] = prependSession(collectDraft(), minutes, Number(byId("sessionActionProject").value) || null);
+    const label = minute => sessionClock(minute) + (minute >= 1440 ? " (+1 day)" : "");
+    preview.textContent = `${label(first.start)} – ${label(first.end)}${minutes > 360 ? " · 30 min automatic break" : ""}`;
+    confirm.disabled = false;
+  } catch (error) {
+    preview.textContent = error.message;
+    confirm.disabled = true;
   }
 }
 
 function openSessionAction(action) {
+  setCheckoutMenu(false);
+  const entry = collectDraft();
+  const current = currentProject(entry);
+  const switching = action === "switch";
+  const prepending = action === "prepend";
+  const firstProject = entry.sessions != null ? entry.sessions[0]?.project_id : entry.default_project_id;
   const dialog = byId("sessionActionDialog");
   dialog.dataset.action = action;
-  byId("sessionActionHeading").textContent = action === "check-in" ? "Check in" : "Check out";
+  const titles = { "check-in": "Check in", "check-out": "Check out", switch: "Switch project", prepend: "Prepend time" };
+  byId("sessionActionHeading").textContent = titles[action];
+  byId("sessionTimeFields").hidden = prepending;
+  byId("sessionActionTime").disabled = prepending;
+  byId("prependFields").hidden = !prepending;
+  byId("prependMinutes").disabled = !prepending;
   byId("sessionActionTime").value = serverNow().clock;
-  byId("sessionActionNextDay").checked = false;
-  renderProjectOptions(byId("sessionActionProject"), action === "check-out" ? (state.entry?.sessions != null ? state.entry.sessions.at(-1)?.project_id ?? null : state.entry?.default_project_id) : state.projects.default_project_id);
+  byId("sessionActionNextDay").checked = Boolean(entry.sessions?.at(-1)?.start >= 1440);
+  const select = byId("sessionActionProject");
+  const selected = prepending ? otherProject(firstProject) : switching ? otherProject(current)
+    : action === "check-out" ? current : state.projects.default_project_id;
+  renderProjectOptions(select, selected);
+  if (switching) select.querySelector(`option[value="${current ?? ""}"]`)?.remove();
+  byId("sessionActionHelp").textContent = switching || (action === "check-in" && entry.check_in && !entry.check_out)
+    ? "Checking in to another project ends the current session at the same time." : "";
+  byId("confirmSessionAction").textContent = switching ? "Switch project" : "Save";
+  byId("confirmSessionAction").disabled = !select.options.length;
+  if (!select.options.length) byId("sessionActionHelp").textContent = "Add another project in Manage projects first.";
   byId("sessionActionError").textContent = "";
+  if (prepending) {
+    byId("sessionActionHelp").textContent = "Add a session ending at the first check-in. Existing sessions keep their times.";
+    byId("prependMinutes").value = "30";
+    byId("confirmSessionAction").textContent = "Prepend time";
+    updatePrependPreview();
+  }
   dialog.showModal();
 }
 
 function collectSessions() {
   return [...byId("sessionList").children].map(row => ({
     project_id: Number(row.querySelector("select").value) || null,
-    start: parseClock(row.querySelector(".session-start").value) + (row.querySelector(".session-start-next").checked ? 1440 : 0),
+    start: row.querySelector(".session-start").value
+      ? parseClock(row.querySelector(".session-start").value) + (row.querySelector(".session-start-next").checked ? 1440 : 0) : null,
     end: row.querySelector(".session-end").value ? parseClock(row.querySelector(".session-end").value) + (row.querySelector(".session-end-next").checked ? 1440 : 0) : null,
     break_minutes: row.querySelector(".session-break").value === "" ? null : Number(row.querySelector(".session-break").value),
   }));
 }
 
+function updateSessionAction() {
+  const rows = [...byId("sessionList").children];
+  const lastIsOpen = rows.length && !rows.at(-1).querySelector(".session-end").value;
+  const button = byId("addSession");
+  button.disabled = rows.length >= 50 || Boolean(lastIsOpen);
+  button.title = lastIsOpen ? "Check out the current session before adding another." : "";
+}
+
+function appendSessionRow(session, index) {
+  const row = document.createElement("div");
+  row.className = "session-row";
+  row.innerHTML = `<strong>Session ${index + 1}</strong><label>Project<select></select></label><label>Check-in<input class="session-start" type="time" required></label><label class="session-checkbox"><input class="session-start-next" type="checkbox"> Starts next day</label><label>Check-out<input class="session-end" type="time"></label><label class="session-checkbox"><input class="session-end-next" type="checkbox"> Ends next day</label><label>Break minutes<input class="session-break" type="number" min="0" max="1440" placeholder="Automatic after 6 hours"></label><button type="button" class="text-button">Remove session</button><p class="session-result"></p>`;
+  renderProjectOptions(row.querySelector("select"), session.project_id);
+  row.querySelector(".session-start").value = sessionClock(session.start);
+  row.querySelector(".session-end").value = sessionClock(session.end);
+  row.querySelector(".session-start-next").checked = session.start >= 1440;
+  row.querySelector(".session-end-next").checked = session.end != null && session.end >= 1440;
+  row.querySelector(".session-break").value = session.break_minutes ?? "";
+  const updateBoundaries = () => {
+    const rows = [...byId("sessionList").children];
+    byId("checkIn").value = rows[0]?.querySelector(".session-start").value || "";
+    byId("checkOut").value = rows.at(-1)?.querySelector(".session-end").value || "";
+    byId("nextDayCheckout").checked = rows.at(-1)?.querySelector(".session-end-next").checked || false;
+    updateSessionAction();
+    updateLiveSummary();
+    scheduleAutoSave();
+  };
+  row.querySelector("button").onclick = () => { row.remove(); updateBoundaries(); };
+  row.addEventListener("input", updateBoundaries);
+  row.addEventListener("change", updateBoundaries);
+  byId("sessionList").append(row);
+}
+
+function addSession() {
+  const rows = [...byId("sessionList").children];
+  if (rows.length >= 50 || rows.at(-1) && !rows.at(-1).querySelector(".session-end").value) return;
+
+  const previous = rows.at(-1);
+  const previousProject = previous ? Number(previous.querySelector("select").value) || null : null;
+  const previousEnd = previous
+    ? parseClock(previous.querySelector(".session-end").value) + (previous.querySelector(".session-end-next").checked ? 1440 : 0)
+    : null;
+  const start = previousEnd ?? parseClock(state.entry?.check_in) ?? 480;
+  const nextProject = otherProject(previousProject)
+    ?? state.projects.default_project_id ?? previousProject;
+  appendSessionRow({ project_id: nextProject, start, end: null, break_minutes: null }, rows.length);
+  byId("checkIn").value = byId("sessionList").firstElementChild?.querySelector(".session-start").value || "";
+  byId("checkOut").value = "";
+  updateSessionAction();
+  updateLiveSummary();
+  scheduleAutoSave();
+}
+
 function renderSessions(sessions) {
   const active = sessions != null;
+  (active ? byId("sessionHeading") : byId("projectsHeading").parentElement).append(byId("manageProjects"));
   byId("sessionSection").hidden = !active;
   byId("breakHeading").closest("section").hidden = active;
   byId("projectsHeading").closest("section").hidden = active;
   for (const id of ["checkIn", "checkOut", "nextDayCheckout"]) byId(id).disabled = false;
   byId("sessionList").replaceChildren();
-  for (const [index, session] of (sessions ?? []).entries()) {
-    const row = document.createElement("div");
-    row.className = "session-row";
-    row.innerHTML = `<strong>Session ${index + 1}</strong><label>Project<select></select></label><label>Check-in<input class="session-start" type="time" required></label><label class="session-checkbox"><input class="session-start-next" type="checkbox"> Starts next day</label><label>Check-out<input class="session-end" type="time"></label><label class="session-checkbox"><input class="session-end-next" type="checkbox"> Ends next day</label><label>Break minutes<input class="session-break" type="number" min="0" max="1440" placeholder="Automatic after 6 hours"></label><button type="button" class="text-button">Remove session</button><p class="session-result"></p>`;
-    renderProjectOptions(row.querySelector("select"), session.project_id);
-    const clock = value => value == null ? "" : `${String(Math.floor(value % 1440 / 60)).padStart(2,"0")}:${String(value % 60).padStart(2,"0")}`;
-    row.querySelector(".session-start").value = clock(session.start);
-    row.querySelector(".session-end").value = clock(session.end);
-    row.querySelector(".session-start-next").checked = session.start >= 1440;
-    row.querySelector(".session-end-next").checked = session.end >= 1440;
-    row.querySelector(".session-break").value = session.break_minutes ?? "";
-    const updateBoundaries = () => {
-      const rows = [...byId("sessionList").children];
-      byId("checkIn").value = rows[0]?.querySelector(".session-start").value || "";
-      byId("checkOut").value = rows.at(-1)?.querySelector(".session-end").value || "";
-      byId("nextDayCheckout").checked = rows.at(-1)?.querySelector(".session-end-next").checked || false;
-      updateLiveSummary();
-    };
-    row.querySelector("button").onclick = () => { row.remove(); updateBoundaries(); };
-    row.addEventListener("input", updateBoundaries);
-    byId("sessionList").append(row);
-  }
+  for (const [index, session] of (sessions ?? []).entries()) appendSessionRow(session, index);
+  updateSessionAction();
 }
 
 async function deleteDay() {
+  if (state.entryBusy) return;
+  if (!await flushAutoSave()) {
+    showToast(state.formValid ? "This day could not be saved. Keep it open and retry." : "Fix the entry before clearing the day.");
+    return;
+  }
+  const date = state.currentDate;
+  const previous = structuredClone(state.entry);
+  setEntryBusy(true);
   try {
-    await api(`/entries/${state.currentDate}`, { method: "DELETE" });
+    await api(`/entries/${date}`, { method: "DELETE", headers: { "If-Match": previous.revision } });
+    state.undoByDate.set(date, { previous, revision: "missing" });
     byId("deleteDialog").close();
     await loadEntry();
     await loadWeekSummary();
+    setSaveStatus("Day cleared");
+    updateUndoButton();
     showToast("Working day cleared.");
   } catch (error) {
     byId("deleteDialog").close();
     showFormError(error.message);
+  } finally {
+    setEntryBusy(false);
   }
 }
 
@@ -711,6 +1150,10 @@ function openVacationDialog() {
 }
 
 async function updateVacation(method, selectedRange = null) {
+  if (!await flushAutoSave()) {
+    showVacationError("Save or undo the current day edits before changing vacation.");
+    return;
+  }
   let range = selectedRange;
   if (range === null) {
     try {
@@ -943,13 +1386,31 @@ async function initialize() {
   [state.meta, state.preferences, state.projects] = await Promise.all([api("/meta"), api("/preferences"), api("/projects")]);
   setupProjects();
   byId("checkInOptions").onclick = () => openSessionAction("check-in");
-  byId("checkOutOptions").onclick = () => openSessionAction("check-out");
+  byId("checkOutOptions").onclick = () => setCheckoutMenu(byId("checkoutMenu").hidden);
+  byId("switchProject").onclick = () => openSessionAction("switch");
+  byId("checkoutAtTime").onclick = () => openSessionAction("check-out");
+  byId("prependTime").onclick = () => openSessionAction("prepend");
+  byId("prependMinutes").oninput = updatePrependPreview;
+  const checkoutActions = byId("checkoutActions");
+  document.addEventListener("click", event => {
+    if (!checkoutActions.contains(event.target)) setCheckoutMenu(false);
+  });
+  document.addEventListener("focusin", event => {
+    if (!checkoutActions.contains(event.target)) setCheckoutMenu(false);
+  });
+  checkoutActions.addEventListener("keydown", event => {
+    if (event.key === "Escape" && !byId("checkoutMenu").hidden) {
+      setCheckoutMenu(false);
+      byId("checkOutOptions").focus();
+    }
+  });
   byId("closeSessionAction").onclick = () => byId("sessionActionDialog").close();
   byId("sessionActionForm").onsubmit = event => {
     event.preventDefault();
-    timeAction(byId("sessionActionDialog").dataset.action,
-      parseClock(byId("sessionActionTime").value) + (byId("sessionActionNextDay").checked ? 1440 : 0),
-      Number(byId("sessionActionProject").value) || null);
+    const action = byId("sessionActionDialog").dataset.action;
+    const minutes = action === "prepend" ? byId("prependMinutes").valueAsNumber
+      : parseClock(byId("sessionActionTime").value) + (byId("sessionActionNextDay").checked ? 1440 : 0);
+    timeAction(action, minutes, Number(byId("sessionActionProject").value) || null);
   };
   state.currentDate = serverNow().date;
   byId("federalState").innerHTML = Object.entries(state.meta.federal_states)
@@ -961,21 +1422,34 @@ async function initialize() {
     loadStatistics();
   }));
   byId("previousDay").addEventListener("click", () => changeDate(shiftDate(state.currentDate, -1)));
+  byId("previousWeek").addEventListener("click", () => changeDate(shiftDate(state.currentDate, -7)));
   byId("goToToday").addEventListener("click", () => changeDate(serverNow().date));
   byId("nextDay").addEventListener("click", () => changeDate(shiftDate(state.currentDate, 1)));
+  byId("nextWeek").addEventListener("click", () => changeDate(shiftDate(state.currentDate, 7)));
   byId("datePickerButton").addEventListener("click", () => byId("workDate").showPicker?.());
   byId("workDate").addEventListener("change", (event) => changeDate(event.target.value));
   byId("addBreak").addEventListener("click", () => addBreakRow());
+  byId("addSession").addEventListener("click", addSession);
+  byId("addTimedSession").onclick = () => {
+    const draft = collectDraft();
+    const minute = parseClock(draft.check_out) + (draft.check_out_next_day ? 1440 : 0);
+    const project = otherProject(draft.default_project_id) ?? draft.default_project_id;
+    timeAction("check-in", minute, project);
+  };
   ["checkIn", "checkOut", "nextDayCheckout"].forEach((id) => byId(id).addEventListener("input", () => {
     const rows = [...byId("sessionList").children];
     if (rows.length) {
       if (id === "checkIn") rows[0].querySelector(".session-start").value = byId(id).value;
       else if (id === "checkOut") rows.at(-1).querySelector(".session-end").value = byId(id).value;
       else rows.at(-1).querySelector(".session-end-next").checked = byId(id).checked;
+      updateSessionAction();
     }
     updateLiveSummary();
+    scheduleAutoSave();
   }));
+  byId("notes").addEventListener("input", () => { updateLiveSummary(); scheduleAutoSave(); });
   byId("saveEntry").addEventListener("click", saveEntry);
+  byId("undoEntry").addEventListener("click", undoEntry);
   byId("checkInNow").addEventListener("click", () => timeAction("check-in"));
   byId("checkOutNow").addEventListener("click", () => timeAction("check-out"));
   byId("deleteDay").addEventListener("click", () => byId("deleteDialog").showModal());
@@ -992,8 +1466,11 @@ async function initialize() {
       byId("vacationDialog").close();
     });
   });
-  byId("settingsButton").addEventListener("click", openSettings);
-  byId("mobileSettingsButton").addEventListener("click", openSettings);
+  for (const id of ["settingsButton", "mobileSettingsButton"]) {
+    const button = byId(id);
+    button.addEventListener("click", openSettings);
+    button.disabled = false;
+  }
   byId("settingsForm").addEventListener("submit", saveSettings);
   byId("settingsDialog").querySelector(".close-modal").addEventListener("click", () => byId("settingsDialog").close());
   byId("deleteDialog").querySelector(".close-delete").addEventListener("click", () => byId("deleteDialog").close());

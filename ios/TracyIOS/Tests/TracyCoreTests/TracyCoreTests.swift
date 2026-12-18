@@ -420,6 +420,24 @@ private actor MockServer: EntrySyncService {
     #expect(json["default_project_id"] is NSNull)
 }
 
+@Test func projectTimeBreakdownIncludesTimedAndManualBookings() {
+    let sessions = EntryPayload(sessions: [
+        .init(projectId: 3, start: 480, end: 630),
+        .init(projectId: 7, start: 645, end: 700),
+    ])
+    #expect(sessions.projectTimeBreakdown(billableMinutes: 210, rounding: 15) == [
+        .init(projectId: 3, minutes: 150),
+        .init(projectId: 7, minutes: 60),
+    ])
+
+    let bookings = EntryPayload(
+        projectAllocations: [.init(projectId: 7, minutes: 120)], defaultProjectId: 3)
+    #expect(bookings.projectTimeBreakdown(billableMinutes: 255, rounding: 15) == [
+        .init(projectId: 3, minutes: 135),
+        .init(projectId: 7, minutes: 120),
+    ])
+}
+
 @Test func automaticBreakDisappearsWhenCheckoutShortened() {
     var payload = EntryPayload(checkIn: "08:44", checkOut: "17:00").applyingDefaultBreak(previous: .init())
     #expect(payload.breaks.first?.automatic == true)
@@ -473,7 +491,62 @@ private actor MockServer: EntrySyncService {
     #expect(throws: TracyError.self) { try payload.sessionAction(checkOut: false, minute: 1199, projectId: 1) }
     let resumed = try payload.sessionAction(checkOut: false, minute: 1230, projectId: 2)
     #expect(resumed.sessions?.count == 4)
-    #expect(throws: TracyError.self) { try resumed.sessionAction(checkOut: false, minute: 1240, projectId: 1) }
+    #expect(throws: TracyError.self) { try resumed.sessionAction(checkOut: false, minute: 1240, projectId: 2) }
+    let switched = try resumed.sessionAction(checkOut: false, minute: 1240, projectId: 1)
+    #expect(switched.sessions?.suffix(2) == [
+        WorkSession(projectId: 2, start: 1230, end: 1240), WorkSession(projectId: 1, start: 1240)
+    ])
+    #expect(switched.checkOut == nil)
+    #expect(switched.exactMinutes == 685)
+}
+
+@Test func overnightSwitchRoundsOnceAndCreditsRepeatedProject() throws {
+    let active = EntryPayload(checkIn: "23:30", defaultProjectId: 1)
+    let earlier = try active.prependingSession(minutes: 30, projectId: 2)
+    let switched = try earlier.sessionAction(checkOut: false, minute: 1453, projectId: 2)
+    let finished = try switched.sessionAction(checkOut: true, minute: 1471, projectId: 2)
+    #expect(finished.checkIn == "23:00" && finished.checkOut == "00:31")
+    #expect(finished.checkOutNextDay && finished.exactMinutes == 91)
+    #expect(finished.projectTimeBreakdown(billableMinutes: nil, rounding: 15) == [
+        .init(projectId: 1, minutes: 43), .init(projectId: 2, minutes: 62),
+    ])
+    let resumed = try finished.reopened()
+    #expect(resumed.sessions == switched.sessions && resumed.exactMinutes == 73)
+}
+
+@Test func switchingPreservesProjectBreaksAndNotes() throws {
+    let day = EntryPayload(checkIn: "08:21", breaks: [WorkBreak(durationMinutes: 10)], notes: "Keep", defaultProjectId: 1)
+    let switched = try day.sessionAction(checkOut: false, minute: 600, projectId: 2)
+    #expect(switched.sessions == [
+        WorkSession(projectId: 1, start: 501, end: 600, breakMinutes: 10), WorkSession(projectId: 2, start: 600)
+    ])
+    #expect(switched.notes == "Keep" && switched.exactMinutes == 89)
+    #expect(throws: TracyError.self) { try day.sessionAction(checkOut: false, minute: 501, projectId: 2) }
+    #expect(throws: TracyError.self) { try day.sessionAction(checkOut: false, minute: 490, projectId: 2) }
+}
+
+@Test @MainActor func prependKeepsRunningProjectAndPersistsOffline() throws {
+    let original = EntryPayload(checkIn: "08:21", notes: "Keep", defaultProjectId: 1)
+    let day = try original.prependingSession(minutes: 30, projectId: 2)
+    #expect(day.sessions == [
+        WorkSession(projectId: 2, start: 471, end: 501), WorkSession(projectId: 1, start: 501)
+    ])
+    #expect(day.checkIn == "07:51" && day.checkOut == nil)
+    #expect(day.exactMinutes == 30 && day.notes == "Keep")
+    let switched = try day.sessionAction(checkOut: false, minute: 601, projectId: 3)
+    let earlier = try switched.prependingSession(minutes: 15, projectId: 1)
+    #expect(Array(earlier.sessions!.dropFirst()) == switched.sessions)
+    #expect(earlier.sessions?.first == WorkSession(projectId: 1, start: 456, end: 471))
+    let (journal, file) = try journal()
+    defer { try? FileManager.default.removeItem(at: file) }
+    try journal.enqueue(date: "2026-10-28", payload: earlier)
+    let restored = try OfflineJournal(file: file).entry("2026-10-28")
+    #expect(restored.sessions == earlier.sessions && restored.status == "in_progress")
+    #expect(throws: TracyError.self) { try original.prependingSession(minutes: 502, projectId: 2) }
+    #expect(throws: TracyError.self) { try original.prependingSession(minutes: 0, projectId: 2) }
+    #expect(throws: TracyError.self) { try EntryPayload().prependingSession(minutes: 5, projectId: 2) }
+    let full = EntryPayload(sessions: (10..<60).map { WorkSession(projectId: 1, start: $0, end: $0 + 1) })
+    #expect(throws: TracyError.self) { try full.prependingSession(minutes: 5, projectId: 2) }
 }
 
 @Test func sessionEstimateRemindersAndManualBreakRemoval() throws {

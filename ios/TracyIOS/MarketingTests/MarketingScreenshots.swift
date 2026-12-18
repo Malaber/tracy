@@ -5,41 +5,51 @@ final class MarketingScreenshots: XCTestCase {
     func testCapture() async throws { try await captureScenes(innerDisplay: false) }
 
     @MainActor
+    func testCaptureIPad() async throws { try await captureScenes(innerDisplay: false, ipad: true) }
+
+    @MainActor
     func testCaptureDuoInner() async throws { try await captureScenes(innerDisplay: true) }
 
     @MainActor
-    private func captureScenes(innerDisplay: Bool) async throws {
+    private func captureScenes(innerDisplay: Bool, ipad: Bool = false) async throws {
         continueAfterFailure = false
         // The capture task creates fresh portrait simulators. Avoid a device-orientation
         // RPC before launching the app: it can hang in XCTest on CI.
         let app = XCUIApplication()
         func selectTab(_ title: String) {
-            // Native navigation has different AX containers on iPhone, iPad and
-            // Duo. Resolve a complete exact-label snapshot, not lazy firstMatch
-            // traversal (which stalled in XCT's first-matching-snapshot iterator).
+            // iPhone and Duo expose one button per tab. Enumerating all matches
+            // after an appearance change stalled the Duo accessibility service.
+            guard ipad else {
+                app.buttons[title].tap()
+                return
+            }
+            // iPad exposes multiple representations. Stop at the first visible one.
             let tabs = app.buttons.matching(NSPredicate(format: "label == %@", title))
-                .allElementsBoundByIndex.filter { $0.isHittable }
-            guard let tab = tabs.first else {
+            guard let tab = tabs.allElementsBoundByIndex.first(where: { $0.isHittable }) else {
                 XCTFail("No visible navigation tab \(title)")
                 return
             }
-            // iPad can expose multiple visible representations of the same tab.
-            // Destination assertions below verify the selected screen.
             tab.tap()
         }
+        var detailsSwipes = 0
         func scrollToday(up: Bool, summary: Bool = false) {
             let lists = app.collectionViews.allElementsBoundByIndex
             let identifier = summary ? "todaySummary" : "todayDetails"
             let surface = lists.first(where: { $0.identifier == identifier }) ?? lists.first ?? app
-            if up { surface.swipeUp() } else { surface.swipeDown() }
+            if up {
+                surface.swipeUp()
+                detailsSwipes += 1
+            } else {
+                surface.swipeDown()
+            }
         }
         func showTodayTop() {
             selectTab("Today")
-            // Scroll both split columns to their start. Hittable alone is not
-            // sufficient: controls behind the translucent toolbar can match.
-            for summary in [true, false] {
-                for _ in 0..<4 { scrollToday(up: false, summary: summary) }
-            }
+            // Only the details list is scrolled away from the top. On compact
+            // displays both columns resolve to the same refreshable list.
+            // Reverse the gestures instead of pulling to refresh repeatedly.
+            for _ in 0..<detailsSwipes { scrollToday(up: false) }
+            detailsSwipes = 0
             XCTAssertTrue(app.staticTexts["heroBillable"].isHittable)
         }
         app.launchArguments = [
@@ -49,20 +59,22 @@ final class MarketingScreenshots: XCTestCase {
         app.launch()
         if innerDisplay { XCUIDevice.shared.orientation = .landscapeLeft }
         XCTAssertTrue(app.staticTexts["heroBillable"].waitForExistence(timeout: 15))
+        let config = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "capture-port", withExtension: "txt"))
+        let port = try String(contentsOf: config, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
+        func request(_ name: String) async throws -> Data {
+            let url = try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/\(name)"))
+            // The first request can include a 30s status-bar override followed
+            // by a 120s native capture. Fetch each repeated hinge pose anew.
+            let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 180)
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200, "Capture request failed for \(name)")
+            return data
+        }
         func capture(_ name: String) async throws {
-            let attachment: XCTAttachment
-            if innerDisplay {
-                // XCTest rounds the odd inner-panel dimensions down by one pixel.
-                // The local capture task returns the native simctl PNG at this exact scene.
-                let config = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "capture-port", withExtension: "txt"))
-                let port = try String(contentsOf: config, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
-                let url = try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/\(name)"))
-                let (data, response) = try await URLSession.shared.data(from: url)
-                XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
-                attachment = XCTAttachment(data: data, uniformTypeIdentifier: "public.png")
-            } else {
-                attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-            }
+            // simctl preserves native dimensions and avoids decoding frames into
+            // UIImages in the simulator. Keep the original PNG in the result.
+            let data = try await request(name)
+            let attachment = XCTAttachment(data: data, uniformTypeIdentifier: "public.png")
             attachment.name = "marketing-\(name)"
             attachment.lifetime = .keepAlways
             add(attachment)
@@ -79,28 +91,42 @@ final class MarketingScreenshots: XCTestCase {
         selectTab("Recent Days")
         XCTAssertTrue(app.switches["Needs attention only"].waitForExistence(timeout: 5))
         try await capture("03-recent-days")
-        showTodayTop()
         if innerDisplay {
+            showTodayTop()
             for _ in 0..<6 {
                 if app.buttons["editToday"].isHittable { break }
                 scrollToday(up: true)
             }
             app.buttons["editToday"].tap()
-            let notes = app.textFields["entryNotes"]
             let form = app.collectionViews["entryForm"]
-            for _ in 0..<8 {
-                if notes.exists && notes.isHittable { break }
-                form.swipeUp()
+            // SwiftUI can expose this multiline control as either a text field
+            // or text view when the sheet moves between displays.
+            func revealNotes() throws -> XCUIElement {
+                for step in 0...8 {
+                    let inputs = form.textFields.allElementsBoundByIndex + form.textViews.allElementsBoundByIndex
+                    if let notes = inputs.first(where: { $0.identifier == "entryNotes" && $0.isHittable }) {
+                        return notes
+                    }
+                    if step < 8 { form.swipeUp() }
+                }
+                throw NSError(domain: "MarketingScreenshots", code: 1,
+                              userInfo: [NSLocalizedDescriptionKey: "Notes is not reachable in the entry editor"])
             }
+            let notes = try revealNotes()
             XCTAssertTrue(notes.isHittable)
             notes.tap()
             notes.typeText("Duo transition draft")
-            let config = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "capture-port", withExtension: "txt"))
-            let port = try String(contentsOf: config, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
+            // Finish keyboard dismissal on the current panel before changing
+            // displays. Otherwise the keyboard can cover Notes after folding.
+            let hideKeyboard = app.buttons["hideNotesKeyboard"]
+            XCTAssertTrue(hideKeyboard.waitForExistence(timeout: 5))
+            hideKeyboard.tap()
+            XCTAssertTrue(hideKeyboard.waitForNonExistence(timeout: 5))
+            XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 10))
+            let draft = try revealNotes()
+            XCTAssertTrue((draft.value as? String)?.contains("Duo transition draft") == true)
             for (index, angle) in [0, 180, 90, 180, 0, 180].enumerated() {
-                let url = try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/pose/\(angle)"))
-                let (_, response) = try await URLSession.shared.data(from: url)
-                XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+                _ = try await request("pose/\(angle)")
                 // Area is orientation-independent; wait for the actual display
                 // switch instead of assuming the injected hinge event has settled.
                 let expectedArea: CGFloat = angle == 0 ? 466 * 678 : 669 * 951
@@ -111,15 +137,10 @@ final class MarketingScreenshots: XCTestCase {
                 XCTAssertTrue(app.buttons["saveEntry"].waitForExistence(timeout: 10))
                 // Form rows are virtualized. Folding can move Notes outside
                 // the visible viewport, so reveal it before reading its value.
-                for _ in 0..<8 {
-                    if notes.exists && notes.isHittable { break }
-                    form.swipeUp()
-                }
-                XCTAssertTrue(notes.isHittable)
-                XCTAssertTrue((notes.value as? String)?.contains("Duo transition draft") == true)
-                let imageURL = try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/pose-image/\(angle)"))
-                let (imageData, imageResponse) = try await URLSession.shared.data(from: imageURL)
-                XCTAssertEqual((imageResponse as? HTTPURLResponse)?.statusCode, 200)
+                let visibleNotes = try revealNotes()
+                XCTAssertTrue(visibleNotes.isHittable)
+                XCTAssertTrue((visibleNotes.value as? String)?.contains("Duo transition draft") == true)
+                let imageData = try await request("pose-image/\(angle)")
                 let evidence = XCTAttachment(data: imageData, uniformTypeIdentifier: "public.png")
                 evidence.name = "Duo-editor-pose-\(index)-\(angle)"
                 evidence.lifetime = .keepAlways
@@ -146,12 +167,13 @@ final class MarketingScreenshots: XCTestCase {
         let status = app.staticTexts["workingStatus"]
         await fulfillment(of: [XCTNSPredicateExpectation(predicate: checkedOut, object: status)], timeout: 10)
         try await capture("09-completed-day")
-        let syncStatus = app.descendants(matching: .any).matching(identifier: "syncStatusTitle").firstMatch
+        let syncStatus = app.otherElements["syncStatusTitle"]
         for _ in 0..<8 {
             if syncStatus.exists && syncStatus.isHittable { break }
             scrollToday(up: true)
         }
         XCTAssertTrue(syncStatus.waitForExistence(timeout: 5))
+        XCTAssertTrue(syncStatus.isHittable)
         XCTAssertEqual(syncStatus.label, "1 day waiting to sync")
         try await capture("04-offline")
         selectTab("Statistics")

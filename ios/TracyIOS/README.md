@@ -16,7 +16,7 @@ From the repository root, run `.codex/setup.sh` first. Use Xcode 27.1 (iOS 27.1 
 .venv/bin/inv check-ios-package
 .venv/bin/inv generate-ios-project
 .venv/bin/inv build-ios-simulator
-.venv/bin/inv check-ios-ui --destination='platform=iOS Simulator,name=iPhone 18 Pro,OS=27.0'
+.venv/bin/inv check-ios-ui --destination='platform=iOS Simulator,name=iPhone 18 Pro,OS=27.2'
 ```
 
 Open `ios/TracyIOS/TracyApp.xcodeproj` and select the **Tracy** scheme. The project is generated
@@ -120,7 +120,7 @@ retries and stale-write conflicts against the running backend, and deletes the a
 
 Native CI uses `.codex/setup.sh --ios` to install only pinned Invoke, avoiding unrelated backend
 and Node downloads. Xcode 27.1 build 27A9275 is required. Each job creates its own simulator:
-iOS 27.0 build 24A434 for ordinary iPhone/iPad, iOS 27.1 build 24A94232 for Duo.
+iOS 27.2 build 24B8117 for ordinary iPhone/iPad, iOS 27.1 build 24A94425 for Duo.
 Tests use English/US locale, explicit text sizes, a fixed fixture clock, isolated journals,
 and fresh light/dark app launches. Demo mode does not start network monitoring or periodic refresh.
 Each audit category starts from a fresh launch. Contrast findings for text occluded by
@@ -142,11 +142,11 @@ Screenshots use screen capture before auditing, with no app-hierarchy query in a
 
 CI uses the `xcode-27` runner image and downloads the exact iOS runtime build with
 `xcodebuild -downloadPlatform iOS -buildVersion "$IOS_RUNTIME_BUILD" -architectureVariant arm64`.
-The matrix supplies `IOS_RUNTIME_BUILD` and `IOS_RUNTIME_ID` for download and verification.
+The runtime installer resolves the exact supported bundle path for each device.
 CI skips downloading when that exact runtime is already available, avoiding Xcode’s
 nonzero exit for an already downloaded runtime. Do not pass
-`27.0` as the build selector: Apple's catalog may resolve that version to a different build
-even when both runtimes report iOS 27.0.
+`27.2` as the build selector: Apple's catalog may resolve that version to a different build
+even when both runtimes report the same version.
 Setup checks exact Xcode and simulator build identifiers before running tests, matching the
 local validation environment. For local CI reproduction, create a fresh simulator with
 that runtime and pass its ID to `inv check-ios-ui --destination='platform=iOS Simulator,id=…'`,

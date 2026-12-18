@@ -368,6 +368,66 @@ async def test_project_sessions_example_and_safe_legacy_edit(client):
 
 
 @pytest.mark.asyncio
+async def test_overnight_switch_credits_repeated_project_on_start_date(client):
+    for name in ("Client", "Design"):
+        response = await client.post("/api/v1/projects", json={"name": name})
+        assert response.status_code == 201
+    ids = {p["name"]: p["id"] for p in response.json()["projects"]}
+    sessions = [
+        {"project_id": ids["Design"], "start": 1380, "end": 1410},
+        {"project_id": ids["Client"], "start": 1410, "end": 1453},
+        {"project_id": ids["Design"], "start": 1453, "end": 1471},
+    ]
+    url = "/api/v1/entries/2026-10-31"
+    saved = await client.put(url, json={"sessions": sessions})
+    assert saved.status_code == 200, saved.text
+    entry = (await client.get(url)).json()
+    assert entry["check_in"] == "23:00" and entry["check_out"] == "00:31"
+    assert entry["check_out_next_day"]
+    assert entry["exact_minutes"] == 91 and entry["billable_minutes"] == 105
+    for month, expected in (("10", {ids["Client"]: 43, ids["Design"]: 62}), ("11", {})):
+        stats = await client.get(f"/api/v1/statistics?period=month&anchor=2026-{month}-01")
+        totals = stats.json()["project_totals"]
+        assert {item["project_id"]: item["minutes"] for item in totals} == expected
+
+
+@pytest.mark.asyncio
+async def test_undo_session_conversion_requires_complete_snapshot_and_revision(client):
+    url = "/api/v1/entries/2026-10-30"
+    original = {
+        "sessions": None,
+        "check_in": "08:21",
+        "check_out": None,
+        "check_out_next_day": False,
+        "breaks": [{"mode": "duration", "duration_minutes": 10}],
+        "notes": "Original",
+        "default_project_id": None,
+        "project_allocations": [],
+    }
+    initial = (await client.put(url, json=original)).json()
+    switched = (
+        await client.put(url, json={"sessions": [{"start": 501, "end": 615}, {"start": 615}]})
+    ).json()
+    stale = {"If-Match": initial["revision"]}
+    current = {"If-Match": switched["revision"]}
+    restore = url + "?restore_snapshot=true"
+    assert (await client.put(url, headers=current, json=original)).status_code == 409
+    assert (await client.put(restore, json=original)).status_code == 409
+    assert (await client.put(restore, headers=stale, json=original)).status_code == 409
+    partial = await client.put(restore, headers=current, json={"sessions": None})
+    assert partial.status_code == 409
+    assert (await client.delete(url, headers=stale)).status_code == 409
+    assert (await client.get(url)).json() == switched
+    restored = await client.put(restore, headers=current, json=original)
+    assert restored.status_code == 200
+    day = restored.json()
+    assert day.get("sessions") is None
+    assert day["notes"] == "Original" and day["break_minutes"] == 10
+    assert day["check_in"] == "08:21" and day["check_out"] is None
+    assert (await client.delete(url, headers={"If-Match": day["revision"]})).status_code == 204
+
+
+@pytest.mark.asyncio
 async def test_session_validation_and_revision(client):
     url = "/api/v1/entries/2026-10-29"
     for sessions in (
