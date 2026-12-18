@@ -110,6 +110,13 @@ the wallpaper store. The simulator still launched that service with
 `--disabledJob=com.apple.PosterBoard`. Keep crash reporting enabled and compare
 the simulator identifier in a report with the device in the build log.
 
+On the disposable native UI test devices, CI disables PosterBoard through
+the simulator's launchctl after first boot, then reboots and checks the
+override before installing Tracy. During two Duo failures, the renderer used
+2.2–3.3 GB while several wallpaper extensions were running. See the
+[reproduction steps](ci-coverage.md). This cannot prevent a first-boot
+PosterBoard crash. Screenshot jobs still use the standard simulator settings.
+
 Ten scenes cover Today, editing, Recent Days, pending sync, dark mode,
 Statistics, Settings, an empty day, a completed day and the month forecast. Packaging rejects missing,
 duplicate, failed, black or incorrectly sized images and produces opaque PNGs

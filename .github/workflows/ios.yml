@@ -59,12 +59,19 @@ jobs:
         run: |
           device_id=$(xcrun simctl create "Tracy CI" "$DEVICE_NAME" "$IOS_RUNTIME_BUNDLE")
           echo "id=$device_id" >> "$GITHUB_OUTPUT"
-      - name: Finish simulator boot and install the app before XCTest
+      - name: Prepare disposable simulator without wallpaper rendering
         timeout-minutes: 10
         env:
           DEVICE_ID: ${{ steps.simulator.outputs.id }}
         run: |
           xcrun simctl bootstatus "$DEVICE_ID" -b
+          # PosterBoard renders wallpaper previews in the background. The
+          # renderer reached 2–3 GB on these 7 GB VMs during XCTest timeouts.
+          # Scope the override to this freshly created simulator only.
+          xcrun simctl spawn "$DEVICE_ID" launchctl disable system/com.apple.PosterBoard
+          xcrun simctl reboot "$DEVICE_ID"
+          xcrun simctl bootstatus "$DEVICE_ID"
+          xcrun simctl spawn "$DEVICE_ID" launchctl print-disabled system | grep -F '"com.apple.PosterBoard" => disabled'
           xcrun simctl install "$DEVICE_ID" e2e-artifacts/ios-derived-data/Build/Products/Debug-iphonesimulator/Tracy.app
           xcrun simctl get_app_container "$DEVICE_ID" de.malaber.tracy app
       - name: Native UI and accessibility suite

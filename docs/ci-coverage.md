@@ -37,6 +37,10 @@ print(runtime_path("27.2", sys.argv[1]))' "$model")
 device=$(xcrun simctl create "Tracy verification" "$model" "$runtime")
 trap 'xcrun simctl delete "$device"' EXIT
 xcrun simctl bootstatus "$device" -b
+xcrun simctl spawn "$device" launchctl disable system/com.apple.PosterBoard
+xcrun simctl reboot "$device"
+xcrun simctl bootstatus "$device"
+xcrun simctl spawn "$device" launchctl print-disabled system | grep -F '"com.apple.PosterBoard" => disabled'
 xcrun simctl install "$device" e2e-artifacts/ios-derived-data/Build/Products/Debug-iphonesimulator/Tracy.app
 xcrun simctl get_app_container "$device" de.malaber.tracy app
 for suite in TracyUITests TracyAccessibilityTests; do
@@ -52,8 +56,11 @@ python3 scripts/verify_ios_results.py --device-id "$device" --build 24B8117 \
   e2e-artifacts/ios-derived-data/Logs/Test/Tracy-*.xcresult
 ```
 
-The interaction suite must pass before the device reboots to give the audits
-a fresh simulator session with the same UDID. In an existing checkout, pass only the two result
+Only the disposable UI simulator has wallpaper rendering disabled. The setting
+is discarded when the device is deleted. Screenshot jobs retain the normal
+simulator configuration. The interaction suite must pass before the device
+reboots to give the audits a fresh simulator session with the same UDID.
+In an existing checkout, pass only the two result
 paths printed by Xcode for this run. Every UI test must run once on the selected
 simulator. Only the deliberately low-contrast fixture must produce an expected
 failure. CI keeps the test log and result bundle for diagnosis. Inspect the
