@@ -61,12 +61,19 @@ final class MarketingScreenshots: XCTestCase {
         XCTAssertTrue(app.staticTexts["heroBillable"].waitForExistence(timeout: 15))
         let config = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "capture-port", withExtension: "txt"))
         let port = try String(contentsOf: config, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
+        func request(_ name: String) async throws -> Data {
+            let url = try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/\(name)"))
+            // The first request can include a 30s status-bar override followed
+            // by a 120s native capture. Fetch each repeated hinge pose anew.
+            let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 180)
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200, "Capture request failed for \(name)")
+            return data
+        }
         func capture(_ name: String) async throws {
             // simctl preserves native dimensions and avoids decoding frames into
             // UIImages in the simulator. Keep the original PNG in the result.
-            let url = try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/\(name)"))
-            let (data, response) = try await URLSession.shared.data(from: url)
-            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            let data = try await request(name)
             let attachment = XCTAttachment(data: data, uniformTypeIdentifier: "public.png")
             attachment.name = "marketing-\(name)"
             attachment.lifetime = .keepAlways
@@ -119,9 +126,7 @@ final class MarketingScreenshots: XCTestCase {
             let draft = try revealNotes()
             XCTAssertTrue((draft.value as? String)?.contains("Duo transition draft") == true)
             for (index, angle) in [0, 180, 90, 180, 0, 180].enumerated() {
-                let url = try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/pose/\(angle)"))
-                let (_, response) = try await URLSession.shared.data(from: url)
-                XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+                _ = try await request("pose/\(angle)")
                 // Area is orientation-independent; wait for the actual display
                 // switch instead of assuming the injected hinge event has settled.
                 let expectedArea: CGFloat = angle == 0 ? 466 * 678 : 669 * 951
@@ -135,9 +140,7 @@ final class MarketingScreenshots: XCTestCase {
                 let visibleNotes = try revealNotes()
                 XCTAssertTrue(visibleNotes.isHittable)
                 XCTAssertTrue((visibleNotes.value as? String)?.contains("Duo transition draft") == true)
-                let imageURL = try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/pose-image/\(angle)"))
-                let (imageData, imageResponse) = try await URLSession.shared.data(from: imageURL)
-                XCTAssertEqual((imageResponse as? HTTPURLResponse)?.statusCode, 200)
+                let imageData = try await request("pose-image/\(angle)")
                 let evidence = XCTAttachment(data: imageData, uniformTypeIdentifier: "public.png")
                 evidence.name = "Duo-editor-pose-\(index)-\(angle)"
                 evidence.lifetime = .keepAlways

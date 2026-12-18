@@ -132,7 +132,7 @@ def capture_bundle(tmp_path, monkeypatch):
     return bundle
 
 
-def test_capture_bridge_cannot_terminate_app(tmp_path, monkeypatch, capture_bundle):
+def test_capture_bridge_cannot_terminate_app(monkeypatch, capture_bundle):
     from urllib.error import HTTPError
     from urllib.request import Request, urlopen
 
@@ -140,7 +140,7 @@ def test_capture_bridge_cannot_terminate_app(tmp_path, monkeypatch, capture_bund
         pytest.fail(f"Capture bridge must not run process-control commands: {args}")
 
     monkeypatch.setattr(module, "run", unexpected_command)
-    server = module.start_native_capture("dedicated-simulator", tmp_path)
+    server = module.start_native_capture("dedicated-simulator")
     try:
         request = Request(f"http://127.0.0.1:{server.server_port}/terminate", method="POST")
         with pytest.raises(HTTPError) as rejected:
@@ -152,19 +152,21 @@ def test_capture_bridge_cannot_terminate_app(tmp_path, monkeypatch, capture_bund
 
 
 @pytest.mark.parametrize("inner", [False, True])
-def test_capture_selects_active_display_after_launch(tmp_path, monkeypatch, capture_bundle, inner):
+def test_capture_selects_active_display_after_launch(monkeypatch, capture_bundle, inner):
     from urllib.error import HTTPError
     from urllib.request import urlopen
 
     commands = []
 
-    def run(*args, timeout):
+    png = b"\x89PNG\r\n\x1a\nframe"
+
+    def frame(*args, timeout):
         commands.append((args, timeout))
         if args[2] == "io":
-            Path(args[-1]).write_bytes(b"native PNG")
+            Path(args[-1]).write_bytes(png)
 
-    monkeypatch.setattr(module, "run", run)
-    server = module.start_native_capture("simulator", tmp_path, inner=inner)
+    monkeypatch.setattr(module, "run", frame)
+    server = module.start_native_capture("simulator", inner=inner)
     try:
         base = f"http://127.0.0.1:{server.server_port}"
         assert not commands
@@ -179,11 +181,40 @@ def test_capture_selects_active_display_after_launch(tmp_path, monkeypatch, capt
             assert rejected.value.code == 404
         for scene in scenes:
             with urlopen(f"{base}/{scene}", timeout=5) as response:
-                assert response.read() == b"native PNG"
+                assert response.read() == png
         assert [args[2] for args, _ in commands] == ["status_bar"] + ["io"] * len(scenes)
         for (args, timeout), display in zip(commands[1:], displays, strict=True):
             assert args[3:6] == ("simulator", "screenshot", f"--display={display}")
-            assert timeout == 45
+            assert Path(args[-1]).suffix == ".png"
+            assert not Path(args[-1]).exists()
+            assert timeout == 120
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+@pytest.mark.parametrize("failure", ["timed out", "Invalid PNG"])
+def test_frame_error_identifies_scene_without_retry(monkeypatch, capture_bundle, capsys, failure):
+    from urllib.error import HTTPError
+    from urllib.request import urlopen
+
+    calls = []
+
+    def capture(*args, timeout):
+        calls.append(args)
+        if failure == "timed out":
+            raise module.subprocess.TimeoutExpired(args, timeout)
+        Path(args[-1]).write_bytes(b"not a PNG")
+
+    monkeypatch.setattr(module, "run", capture)
+    server = module.start_native_capture("simulator", inner=True)
+    try:
+        with pytest.raises(HTTPError) as rejected:
+            urlopen(f"http://127.0.0.1:{server.server_port}/pose-image/0", timeout=5)
+        assert rejected.value.code == 500
+        assert len(calls) == 1
+        diagnostic = capsys.readouterr().err
+        assert "pose-image/0 failed" in diagnostic and failure in diagnostic
     finally:
         server.shutdown()
         server.server_close()

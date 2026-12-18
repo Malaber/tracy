@@ -280,10 +280,11 @@ See [XcodeGen test-action settings](https://github.com/yonaskolb/XcodeGen/blob/m
 before build, when the simulator is ready and during cleanup. Delete the dedicated
 simulator before exporting the test attachments and decoding the full-resolution
 images. A separate shutdown command can fail if Xcode already stopped the device.
-CI uploads the resource measurements with build logs. Native screenshot
-commands retain their 45-second deadline. If standard-host captures still fail,
-isolate scene groups and measure resource usage before considering any paid option;
-never change the cost policy as an automatic workaround.
+CI uploads the resource measurements with build logs. The capture bridge uses
+a fresh temporary PNG for each frame and logs the duration and any
+failure by scene. A frame has 120 seconds. XCTest allows 180 seconds for the
+request including the initial 30-second status bar override. The 20-minute
+test budget still applies to all frames together. Failed frames fail the job.
 
 Keep all scene assertions, ten-image validation, native dimensions and fold-draft
 checks enabled. Do not convert failures to retries or publish partial archives.

@@ -12,6 +12,7 @@ import subprocess
 import shutil
 import tempfile
 import sys
+import time
 import zipfile
 
 from PIL import Image, ImageStat
@@ -197,38 +198,49 @@ def set_status_bar(identifier):
     )
 
 
-def start_native_capture(identifier, stage, *, inner=False):
+def start_native_capture(identifier, *, inner=False):
     """Control the dedicated simulator for the local XCTest runner."""
 
     class CaptureHandler(BaseHTTPRequestHandler):
         def do_GET(self):
             scene = self.path.removeprefix("/")
+            started = time.monotonic()
+            try:
+                self.capture(scene)
+            except (BrokenPipeError, ConnectionResetError) as error:
+                print(f"{scene} disconnected: {error}", file=sys.stderr, flush=True)
+            except Exception as error:
+                print(f"{scene} failed: {error}", file=sys.stderr, flush=True)
+                self.send_error(500, str(error))
+            finally:
+                print(f"{scene} took {time.monotonic() - started:.1f}s", flush=True)
+
+        def capture(self, scene):
             if inner and scene in {"pose/0", "pose/90", "pose/180"}:
-                try:
-                    run(
-                        "xcrun",
-                        "simctl",
-                        "spawn",
-                        identifier,
-                        str(ROOT / "e2e-artifacts/app-store/duo-hinge"),
-                        scene.split("/")[1],
-                    )
-                    self.send_response(200)
-                    self.send_header("Content-Length", "0")
-                    self.end_headers()
-                except Exception as error:
-                    self.send_error(500, str(error))
+                run(
+                    "xcrun",
+                    "simctl",
+                    "spawn",
+                    identifier,
+                    str(ROOT / "e2e-artifacts/app-store/duo-hinge"),
+                    scene.split("/")[1],
+                )
+                self.send_response(200)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
                 return
             pose_image = inner and scene in {"pose-image/0", "pose-image/90", "pose-image/180"}
             if scene not in SCENES and not pose_image:
                 self.send_error(404)
                 return
-            try:
-                print(f"Capturing native frame {scene}", flush=True)
-                if scene == SCENES[0]:
-                    set_status_bar(identifier)
-                path = stage / f"native-{scene.replace('/', '-')}.png"
-                display = "primary-1" if inner and scene != "pose-image/0" else "primary"
+            print(f"Capturing native frame {scene}", flush=True)
+            if scene == SCENES[0]:
+                set_status_bar(identifier)
+            display = "primary-1" if inner and scene != "pose-image/0" else "primary"
+            # Xcode 27.1 writes a literal "-" for stdout. Use a fresh path for
+            # every pose, then discard the file before sending the original PNG.
+            with tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / "frame.png"
                 run(
                     "xcrun",
                     "simctl",
@@ -237,20 +249,16 @@ def start_native_capture(identifier, stage, *, inner=False):
                     "screenshot",
                     f"--display={display}",
                     str(path),
-                    timeout=45,
+                    timeout=120,
                 )
                 data = path.read_bytes()
-                # Check every frame after removing the simulator, in package_device
-                # and package_transitions. No simultaneous full-size RGB copies.
-                self.send_response(200)
-                self.send_header("Content-Type", "image/png")
-                self.send_header("Content-Length", str(len(data)))
-                self.end_headers()
-                self.wfile.write(data)
-            except BrokenPipeError, ConnectionResetError:
-                return  # Client disconnected; do not try to write a second response.
-            except Exception as error:
-                self.send_error(500, str(error))
+            if not data.startswith(b"\x89PNG\r\n\x1a\n"):
+                raise ValueError(f"Invalid PNG from display {display}")
+            self.send_response(200)
+            self.send_header("Content-Type", "image/png")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
 
         def log_message(self, *_args):
             pass
@@ -369,9 +377,7 @@ def main():
                         str(hinge),
                         "180" if family.endswith("inner") else "0",
                     )
-                capture_server = start_native_capture(
-                    identifier, stage, inner=family.endswith("inner")
-                )
+                capture_server = start_native_capture(identifier, inner=family.endswith("inner"))
                 record_host_resources(resource_log)
                 print(f"Starting {test} on {identifier}", flush=True)
                 xcodebuild(
