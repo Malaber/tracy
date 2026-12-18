@@ -40,6 +40,11 @@ xcrun simctl bootstatus "$device" -b
 xcrun simctl install "$device" e2e-artifacts/ios-derived-data/Build/Products/Debug-iphonesimulator/Tracy.app
 xcrun simctl get_app_container "$device" de.malaber.tracy app
 for suite in TracyUITests TracyAccessibilityTests; do
+  if [[ "$suite" == TracyAccessibilityTests ]]; then
+    xcrun simctl reboot "$device"
+    xcrun simctl bootstatus "$device"
+    xcrun simctl get_app_container "$device" de.malaber.tracy app
+  fi
   .venv/bin/inv check-ios-ui --prebuilt --destination="platform=iOS Simulator,id=$device" \
     --only="TracyUITests/$suite"
 done
@@ -47,8 +52,8 @@ python3 scripts/verify_ios_results.py --device-id "$device" --build 24B8117 \
   e2e-artifacts/ios-derived-data/Logs/Test/Tracy-*.xcresult
 ```
 
-The interaction suite finishes before the accessibility audits start in a
-separate XCTest process. In an existing checkout, pass only the two result
+The interaction suite must pass before the device reboots to give the audits
+a fresh simulator session with the same UDID. In an existing checkout, pass only the two result
 paths printed by Xcode for this run. Every UI test must run once on the selected
 simulator. Only the deliberately low-contrast fixture must produce an expected
 failure. CI keeps the test log and result bundle for diagnosis. Inspect the
