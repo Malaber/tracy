@@ -95,9 +95,10 @@ final class TracyAccessibilityTests: TracyUIFixture {
         app.launchArguments = testArguments + ["--ui-layout-checks", "-appearance", appearance]
         if largeText { app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"] }
         launch(app)
-        // The layout probe exposes a custom accessibility element.
-        let billable = app.descendants(matching: .any).matching(identifier: "heroBillable").element
-        XCTAssertTrue(billable.waitForExistence(timeout: 15))
+        // Use the ordinary status label to wait for Today. A whole-tree query
+        // for the custom layout probe can stall the accessibility service.
+        // The snapshot below still requires heroBillable and all 11 other probes.
+        XCTAssertTrue(app.staticTexts["workingStatus"].waitForExistence(timeout: 15))
         // Read each viewport once. Repeating whole-app queries for every label
         // can stall the simulator's accessibility service midway through a page.
         var remaining: Set<String> = [

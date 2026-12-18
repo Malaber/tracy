@@ -28,8 +28,10 @@ class TracyUIFixture: XCTestCase {
         XCTAssertTrue(home.wait(for: .runningForeground, timeout: 15))
         let inactive: [XCUIApplication.State] = [.runningBackground, .runningBackgroundSuspended, .notRunning]
         if !inactive.contains(app.state) {
-            let predicate = NSPredicate(format: "state IN %@", inactive.map(\.rawValue) as NSArray)
-            let backgrounded = XCTNSPredicateExpectation(predicate: predicate, object: app)
+            // Passing the app as the predicate object asks XCTest to capture
+            // its entire hierarchy for each pending state check.
+            let predicate = NSPredicate(format: "target.state IN %@", inactive.map(\.rawValue) as NSArray)
+            let backgrounded = XCTNSPredicateExpectation(predicate: predicate, object: ["target": app])
             guard XCTWaiter.wait(for: [backgrounded], timeout: 90) == .completed else {
                 XCTFail("Tracy did not leave the foreground before launching the next fixture (state \(app.state)).")
                 return
